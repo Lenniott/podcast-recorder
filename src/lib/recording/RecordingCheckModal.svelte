@@ -1,14 +1,17 @@
 <script>
+  import { onDestroy } from "svelte";
   import CheckPlayback from "./CheckPlayback.svelte";
-  import { Check, Play, X } from "$lib/icons";
+  import LevelMeter from "./LevelMeter.svelte";
   import Model from "$lib/Model.svelte";
+  import { checkLevelCopy } from "./check-level-copy.js";
+  import { checkWaveform } from "./check-waveform.js";
+  import { METER_MIN } from "./meter.js";
   import { stayQuietCopy } from "$lib/recording/recording-check-share.js";
 
   // Sits over the room the instant recording actually starts. Recording is
-  // already running for real — nothing here is a throwaway test take. It
-  // asks you to read a line out loud, then plays back exactly what got
-  // WRITTEN during that window (never the live mic) so a bad mic pick or a
-  // broken write path is caught in the first few seconds, not after an hour.
+  // already running for real — nothing here is a throwaway test take. The
+  // listen-back clip waits until Start and the countdown, then plays back
+  // exactly what got WRITTEN during that window (never the live mic).
   export let open = false;
   export let sentence = "";
   export let micLabel = "";
@@ -20,29 +23,39 @@
   export let micFallback = false;
   export let audioRunning = true;
   export let meterPct = 0;
+  export let peakPct = 0;
+  export let peakHoldDb = METER_MIN;
   export let isClipping = false;
+  export let gainValue = 1;
+  export let gainDb = 0;
+  export let onGainInput = () => {};
   export let testVersion = 0;
   export let canAsk = false;
   export let review = null;
   export let guestName = "";
   export let guestClip = null;
+  export let livePcm = null;
   export let onSelectMic = () => {};
   export let onRetry = () => {};
+  export let onBeginCapture = () => {};
   export let onRequestReview = () => {};
   export let onFeedback = () => {};
   export let onListen = () => null;
   export let onIssue = () => {};
   export let onConfirm = () => {};
-  export let onReject = () => {};
   export let onDismiss = () => {};
   export let retaking = false;
   // Whose Check Turn the other person is on — stay-quiet overlay instead of
   // this peer's own modal. Derived from sequence turn, never mic level.
   export let quietRole = "";
 
-  let player;
   let clip = null;
-  let hasListened = false;
+  let phase = "prep";
+  let count = 2;
+  let countdownTimer = null;
+  let playing = false;
+  let played = false;
+  let audible = false;
   let listenError = "";
   let heardGuest = null;
   let sent = null;
@@ -55,16 +68,59 @@
   }
   $: if (guestClip !== heardGuest) heardGuest = null;
   $: if (guestClip !== sent?.clip) sent = null;
+  $: liveWave = phase === "read" && livePcm?.length ? checkWaveform(livePcm) : null;
+  $: showChoices = phase === "review" && played && !playing && review !== "waiting";
+  $: showMeter = phase === "prep" || phase === "countdown" || phase === "read" || phase === "review";
+  $: levelCopy = checkLevelCopy({ peakDb: peakHoldDb, isClipping });
+
+  const GAIN_DB_MIN = -12;
+  const GAIN_DB_MAX = 12;
+
+  function onGainSlider(event) {
+    gainValue = 10 ** (+event.currentTarget.value / 20);
+    onGainInput();
+  }
+
+  function clearCountdown() {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+
+  function startMicCheck() {
+    if (!ready || phase !== "prep") return;
+    clearCountdown();
+    count = 3;
+    phase = "countdown";
+    countdownTimer = setInterval(() => {
+      count -= 1;
+      if (count > 0) return;
+      clearCountdown();
+      phase = "read";
+      onBeginCapture();
+    }, 1000);
+  }
 
   function handleListen() {
-    if (!ready) return;
+    if (!ready || phase !== "read") return;
     if (!clip?.locked) clip = onListen();
     listenError = clip ? "" : "Waiting for recorded sound. Speak and try again.";
-    if (clip) player.play(clip);
+    if (!clip) return;
+    phase = "review";
+    playing = false;
+    played = false;
+    audible = false;
   }
 
   function handlePlaying(current, waveform) {
-    if (current === clip) hasListened = !waveform.silent;
+    if (current !== clip) return;
+    playing = true;
+    played = true;
+    if (!waveform.silent) audible = true;
+  }
+
+  function handleSettled(current) {
+    if (current !== clip) return;
+    playing = false;
   }
 
   function feedback(decision) {
@@ -72,6 +128,7 @@
   }
 
   function handleConfirm() {
+    if (!audible || playing) return;
     cleanup();
     onConfirm();
   }
@@ -88,62 +145,46 @@
   }
 
   function handleKey(event) {
-    if (event.key === 'Escape' && (open || quietRole || retaking)) {
+    if (event.key === "Escape" && (open || quietRole || retaking)) {
       event.preventDefault();
       handleDismiss();
     }
   }
 
-  function handleReject() {
-    cleanup();
-    onReject();
-  }
-
-  // Hidden until listen-back succeeds. Model draws the buttons; this
-  // dialog only supplies the labels and what they do.
-  $: checkActions = hasListened && ready && review !== "waiting" && review !== "retry"
-    ? [
-        { label: "Yes, continue", onClick: handleConfirm, primary: true, icon: Check },
-        { label: "Something’s wrong · Full retake", onClick: handleReject, icon: X },
-      ]
-    : [];
-
   function cleanup() {
+    clearCountdown();
     clip = null;
-    hasListened = false;
+    phase = "prep";
+    count = 3;
+    playing = false;
+    played = false;
+    audible = false;
     listenError = "";
   }
+
+  onDestroy(clearCountdown);
 </script>
 
 <svelte:window on:keydown={handleKey} />
 
-<Model
-  {open}
-  labelledBy="check-title"
-  actionPrompt={hasListened ? "Sound good? A full retake starts a new file for everyone." : ""}
-  actions={checkActions}
->
-  <button
-    type="button"
-    class="btn-ghost btn-icon check-close"
-    aria-label="Skip microphone check"
-    title="Skip check, recording keeps going"
-    on:click={handleDismiss}
-    use:focusControl
-  >
-    <X />
-  </button>
-  <div class="check-badge">● Recording</div>
-  <h2 id="check-title">Test your microphone?</h2>
-  <label for="check-input">Microphone</label>
-  <select id="check-input" value={selectedDeviceId} disabled={openingMic || !devices.length}
-    on:change={event => onSelectMic(event.currentTarget.value)}>
-    {#each devices as device, i}
-      <option value={device.deviceId}>{device.label || "Microphone " + (i + 1)}</option>
-    {/each}
-  </select>
-  <div class="level" aria-hidden="true"><div style:width={meterPct + '%'}></div></div>
-  <p class="check-hint">Live input {isClipping ? "· Clipping" : ""}</p>
+<Model {open} labelledBy="check-title">
+  <h2 id="check-title">Mic check</h2>
+  {#if phase === "prep" || phase === "review"}
+    <label for="check-input">Microphone</label>
+    <select id="check-input" value={selectedDeviceId} disabled={openingMic || playing || !devices.length}
+      on:change={event => onSelectMic(event.currentTarget.value)}>
+      {#each devices as device, i}
+        <option value={device.deviceId}>{device.label || "Microphone " + (i + 1)}</option>
+      {/each}
+    </select>
+  {/if}
+  {#if showMeter}
+    <LevelMeter {meterPct} {peakPct} {peakHoldDb} {isClipping} />
+    <p class="check-level" class:bad={isClipping || peakHoldDb >= -3} class:good={peakHoldDb >= -12 && peakHoldDb < -3 && !isClipping} role="status">{levelCopy}</p>
+    <label for="check-gain-slider">Gain <span class="check-gain-db">{gainDb > 0 ? "+" : ""}{Number.isFinite(gainDb) ? gainDb.toFixed(1) : "0.0"} dB</span></label>
+    <input id="check-gain-slider" class="check-gain" type="range" min={GAIN_DB_MIN} max={GAIN_DB_MAX} step="0.1"
+      aria-label="Gain" value={Number.isFinite(gainDb) ? gainDb : 0} on:input={onGainSlider} />
+  {/if}
   {#if openingMic}
     <p class="check-hint">Opening microphone…</p>
   {:else if !micConnected}
@@ -154,31 +195,60 @@
   {:else if micChangeFailed || micFallback}
     <p class="check-error">{micChangeFailed ? "Could not open the selected microphone." : "Microphone changed automatically."} Test the connected input ({micLabel}).</p>
   {/if}
-  <p class="check-hint">Read aloud, then listen to the last eight seconds.</p>
-  <div class="check-sentence">“{sentence}”</div>
-  <div class="check-actions">
-    <button type="button" class="btn-secondary" disabled={!ready} on:click={handleListen}>
-      <Play /> Listen back
+
+  {#if phase === "prep"}
+    <p class="check-hint">This is the microphone this recording will use. When you are ready, read this sentence out loud:</p>
+    <div class="check-sentence">“{sentence}”</div>
+    <button type="button" class="btn-primary btn-block" disabled={!ready} on:click={startMicCheck} use:focusControl>
+      <span class="rec-dot" aria-hidden="true"></span> Start mic check
     </button>
-    <button type="button" class="btn-ghost" disabled={!ready} on:click={onRetry}>Try again</button>
-  </div>
-  <CheckPlayback bind:this={player} {clip} onPlaying={handlePlaying} {onIssue} />
-  {#if canAsk && hasListened && !review}
-    <button class="btn-secondary" on:click={onRequestReview}>Ask host to review</button>
-  {/if}
-  {#if review}
-    <p class="check-hint" role="status">
-      {review === "approved" ? "Your host approved this clip." : review === "retry" ? "Your host suggests another test. Try again or choose another microphone." : canAsk ? "Waiting for your host to review this clip…" : "Host disconnected. Wait for reconnection or skip the check."}
-    </p>
-  {/if}
-  {#if listenError}
-    <p class="check-error">{listenError}</p>
+    <div class="check-skip-row center">
+      <button type="button" class="check-skip" on:click={handleDismiss}>Skip microphone check</button>
+    </div>
+  {:else if phase === "countdown"}
+    <p class="check-hint">Read the sentence when the count finishes.</p>
+    <p class="check-count" data-testid="check-countdown">{count}</p>
+    <button type="button" class="check-skip" on:click={handleDismiss}>Skip microphone check</button>
+  {:else if phase === "read"}
+    <p class="check-label">Read aloud</p>
+    <div class="check-sentence">“{sentence}”</div>
+    <div class="live-wave" aria-hidden="true">
+      {#if liveWave}
+        <svg viewBox="0 0 360 64" preserveAspectRatio="none">
+          {#each liveWave.peaks as peak, i}
+            <rect x={i * 3} y={31.5 - peak * 31} width="2" height={1 + peak * 62} rx="1" />
+          {/each}
+        </svg>
+      {/if}
+    </div>
+    <button type="button" class="btn-primary btn-block" disabled={!ready} on:click={handleListen}>Listen back</button>
+    {#if listenError}<p class="check-error">{listenError}</p>{/if}
+    <button type="button" class="check-skip" on:click={handleDismiss}>Skip microphone check</button>
+  {:else}
+    <CheckPlayback {clip} primaryAction={!showChoices} onPlaying={handlePlaying} onSettled={handleSettled} {onIssue} />
+    {#if review !== "waiting"}
+      <div class="check-actions">
+        <button type="button" class="btn-secondary" disabled={!ready || !showChoices} on:click={onRetry}>retry mic check</button>
+        {#if review !== "retry"}
+          <button type="button" class={showChoices && audible ? "btn-primary" : "btn-secondary"} disabled={!ready || !showChoices || !audible} on:click={handleConfirm}>Sounds good</button>
+        {/if}
+      </div>
+    {/if}
+    {#if canAsk && audible && showChoices && !review}
+      <button class="btn-secondary" on:click={onRequestReview}>Ask host to review</button>
+    {/if}
+    {#if review}
+      <p class="check-hint" role="status">
+        {review === "approved" ? "Your host approved this clip." : review === "retry" ? "Your host suggests another test. Try again or choose another microphone." : canAsk ? "Waiting for your host to review this clip…" : "Host disconnected. Wait for reconnection or skip the check."}
+      </p>
+    {/if}
+    <button type="button" class="check-skip" on:click={handleDismiss}>Skip microphone check</button>
   {/if}
 </Model>
 
 <Model open={!open && (!!quietRole || retaking)} labelledBy="check-wait-title">
   <div class="check-badge">● Recording</div>
-  <h2 id="check-wait-title">{retaking ? 'Preparing a fresh check' : 'Stay quiet for a moment'}</h2>
+  <h2 id="check-wait-title">{retaking ? "Preparing a fresh check" : "Stay quiet for a moment"}</h2>
   {#if quietRole}<p class="check-hint" data-testid="check-quiet">{stayQuietCopy(quietRole)}</p>{/if}
   {#if quietRole === "guest" && !retaking}
     {#if guestClip}
@@ -200,33 +270,22 @@
 </Model>
 
 <style>
-  .check-close {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-  }
-
-  .check-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--danger-text);
-    font-weight: 600;
-    font-size: 12px;
-    margin-bottom: 8px;
-  }
-
   h2 {
     font-size: 17px;
     font-weight: 600;
     margin: 0 0 8px;
-    padding-right: 28px;
   }
 
-  label, h3 { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+  label, h3, .check-label { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
   select { width: 100%; padding: 8px; margin: 4px 0 8px; background: var(--bg); color: inherit; border: 1px solid var(--border); border-radius: 6px; }
-  .level { height: 5px; background: var(--border); border-radius: 4px; overflow: hidden; }
-  .level div { height: 100%; background: var(--success-text); }
+  .check-level {
+    color: var(--muted, #a1a1aa);
+    font-size: 13px;
+    line-height: 1.5;
+    margin: 6px 0 10px;
+  }
+  .check-level.good { color: var(--success-text); }
+  .check-level.bad { color: var(--danger-text); font-weight: 600; }
   .check-hint {
     color: var(--muted, #a1a1aa);
     font-size: 13px;
@@ -245,6 +304,68 @@
     margin-bottom: 18px;
   }
 
+  .check-count {
+    margin: 8px 0 16px;
+    font-size: 96px;
+    font-weight: 700;
+    line-height: 1;
+    text-align: center;
+  }
+
+  .check-skip-row.center { text-align: center; }
+  .check-skip {
+    margin-top: 14px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted, #a1a1aa);
+    font-size: 12px;
+    font-weight: 400;
+    text-decoration: underline;
+  }
+
+  .check-gain {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 6px;
+    margin: 6px 0 14px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: var(--border);
+    accent-color: var(--accent);
+  }
+  .check-gain::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--border);
+  }
+  .check-gain::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: -5px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--text);
+  }
+  .check-gain::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--text);
+  }
+
+  .check-gain-db {
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--text);
+  }
+
   .check-actions {
     margin-bottom: 8px;
     display: flex;
@@ -254,11 +375,37 @@
   }
 
   .check-actions button { flex: 1 1 auto; }
+  .rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
 
+  .live-wave {
+    height: 64px;
+    margin-bottom: 12px;
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--accent-text);
+    overflow: hidden;
+  }
+
+  .live-wave svg { width: 100%; height: 100%; display: block; fill: currentColor; }
 
   .check-error {
     color: var(--warn-text);
     font-size: 12px;
     margin: 10px 0 0;
+  }
+
+  .check-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--danger-text);
+    font-weight: 600;
+    font-size: 12px;
+    margin-bottom: 8px;
   }
 </style>

@@ -89,6 +89,7 @@ it('retake dismissal survives deferred ready and Stop invalidates a second late 
 it('resync republishes confirmed preview after own check closes without accepting old writes', () => {
   const previews = []
   const p = pair({ onPreviewReady: m => previews.push(m) })
+  p.h.beginCapture()
   p.h.handleWritten(new Int16Array([12, 34]), { attemptId: 'take-1' })
   p.h.confirm(); p.flush()
   previews.length = 0
@@ -253,10 +254,13 @@ it('stopped lifecycles reject late presence and confirmed audio, and Show check 
 
 it('late written audio from a rejected attempt cannot refill the fresh check', async () => {
   const p = pair()
+  p.h.beginCapture()
   p.h.handleWritten(new Int16Array([101]), { attemptId: 'take-1' })
   p.h.reject(); p.flush(); await Promise.resolve(); p.flush()
   p.h.handleWritten(new Int16Array([202]), { attemptId: 'take-1' })
+  p.h.handleWritten(new Int16Array([303]), { attemptId: 'take-2' })
   expect(p.h.buildPreview(48000).size).toBe(44)
+  p.h.beginCapture()
   p.h.handleWritten(new Int16Array([303]), { attemptId: 'take-2' })
   const bytes = await p.h.buildPreview(48000).arrayBuffer()
   expect([...new Int16Array(bytes.slice(44))]).toEqual([303])
@@ -347,6 +351,7 @@ it('shares the same late speech on listen, confirmation and reconnect', async ()
   const clips = []
   const p = pair({ onPreviewReady: clip => clips.push(clip) })
   p.h.confirm(); p.flush()
+  p.g.beginCapture()
   const write = pcm => p.g.handleWritten(pcm, { attemptId: 'take-1' })
   write(new Int16Array(31 * 48000))
   write(new Int16Array(48000).fill(2000))
@@ -362,10 +367,15 @@ it('shares the same late speech on listen, confirmation and reconnect', async ()
 it('a new mic test ignores pending writes and old feedback without rotating the take', () => {
   const p = pair()
   p.h.confirm(); p.flush()
+  p.g.beginCapture()
   const write = (offset, samples) => p.g.handleWritten(new Int16Array(samples), { attemptId: 'take-1', offset })
   write(0, [1, 2])
   const previous = p.g.listen()
   p.g.retry(4)
+  write(5, [3, 4])
+  expect(p.g.livePcm()).toBeNull()
+  expect(p.g.listen()).toBeNull()
+  p.g.beginCapture(4)
   write(2, [3, 4])
   expect(p.g.listen()).toBeNull()
   write(4, [5])
@@ -388,8 +398,26 @@ it('a new mic test ignores pending writes and old feedback without rotating the 
   expect(p.markers).toHaveLength(0)
 })
 
+it('does not keep listen-back audio from before capture starts, and retry disarms it', () => {
+  const clips = []
+  const p = pair({ onPreviewReady: clip => clips.push(clip) })
+  p.h.handleWritten(new Int16Array(48000 * 4).fill(9), { attemptId: 'take-1' })
+  expect(p.h.livePcm()).toBeNull()
+  expect(p.h.listen()).toBeNull()
+  expect(clips).toHaveLength(0)
+  p.h.beginCapture()
+  p.h.handleWritten(new Int16Array([4, 5]), { attemptId: 'take-1', offset: 1 })
+  expect([...p.h.livePcm()]).toEqual([4, 5])
+  p.h.retry()
+  p.h.handleWritten(new Int16Array([8]), { attemptId: 'take-1', offset: 10 })
+  expect(p.h.livePcm()).toBeNull()
+  expect(p.h.listen()).toBeNull()
+  expect(p.markers).toHaveLength(0)
+})
+
 it('keeps collecting after a silent listen and locks the first audible replay', () => {
   const p = pair()
+  p.h.beginCapture()
   const write = value => p.h.handleWritten(new Int16Array([value]), { attemptId: 'take-1' })
   write(0)
   expect(p.h.listen().locked).toBe(false)

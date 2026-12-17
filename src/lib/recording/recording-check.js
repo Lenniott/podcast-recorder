@@ -74,12 +74,16 @@ export function createRecordingCheck({
     return true
   }
 
-  function closeAndClear() {
-    open = false
+  function resetBuffer() {
     chunks = []
     sampleCount = 0
     autoShareReady = false
     autoShareConsumed = false
+  }
+
+  function closeAndClear() {
+    open = false
+    resetBuffer()
   }
 
   return {
@@ -87,6 +91,7 @@ export function createRecordingCheck({
     handleWritten,
     buildPreview,
     sharePcm,
+    resetBuffer,
     consumeAutoShare,
     confirm: closeAndClear,
     reject: closeAndClear,

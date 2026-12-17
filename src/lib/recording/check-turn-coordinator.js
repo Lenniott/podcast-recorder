@@ -15,6 +15,7 @@ export function createCheckTurnCoordinator({ getContext, send, rotateAttempt,
   let review = null
   let previewSequence = 0
   let ignoreThroughOffset = -1
+  let capturing = false
   let testVersion = 0
   let attemptId = null, operation = null, generation = 0, view = Object.freeze({})
   const context = () => getContext()
@@ -65,7 +66,22 @@ export function createCheckTurnCoordinator({ getContext, send, rotateAttempt,
     confirmedPreview = null
     review = null
     ignoreThroughOffset = -1
+    capturing = false
     testVersion++
+  }
+  function beginCapture(submitted = -1) {
+    if (!own() || disposed) return
+    confirmedPreview = null
+    review = null
+    ignoreThroughOffset = submitted
+    check.resetBuffer()
+    capturing = true
+    publish()
+  }
+  function livePcm() {
+    if (!capturing || !check.open || confirmedPreview?.locked) return null
+    const pcm = check.sharePcm()
+    return pcm.length ? pcm : null
   }
   function retry(submitted = -1) {
     if (!active || disposed) return
@@ -204,10 +220,10 @@ export function createCheckTurnCoordinator({ getContext, send, rotateAttempt,
   }
   function contextChanged() { if (active && !context().recording) stop(); else publish() }
   function dispose() { stop(); disposed = true }
-  return { start, listen, retry, requestReview, confirm, reject, dismiss, stop, receive, resync, contextChanged, dispose,
+  return { start, listen, beginCapture, livePcm, retry, requestReview, confirm, reject, dismiss, stop, receive, resync, contextChanged, dispose,
     show() { if (active && !sequence.bothTurnsPassed && !context().activeDialog) { hidden = false; publish() } },
     handleWritten(i16, metadata = {}) {
-      if (!active || disposed || retaking || metadata.attemptId !== attemptId) return
+      if (!active || disposed || retaking || !capturing || metadata.attemptId !== attemptId) return
       if (!check.open || confirmedPreview?.locked || context().micReady === false) return
       // The chunk starting at the submitted count may straddle the switch.
       if ((metadata.offset ?? 0) <= ignoreThroughOffset) return

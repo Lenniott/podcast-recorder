@@ -199,6 +199,7 @@
   let bothTurnsPassed = false
   let stayQuietRole = null
   let checkView = {}
+  let checkLivePcm = null
   const checkCoordinator = createCheckTurnCoordinator({
     getContext: () => ({ participantId: clientId, role: data.isHostClaim ? 'host' : 'guest',
       micLabel, micReady: micConnected && !openingMic && audioState === 'running',
@@ -334,13 +335,13 @@
   let gainValue   = 1.0        // linear multiplier (1.0 = 0 dB)
 
   // ─── dBFS meter ──────────────────────────────────────────────────────
-  /** Smoothed RMS for the green bar. Peak only drives the hold line. */
-  let meterFillDb  = METER_MIN
+  /** Live peak fill for the moving bar. Peak hold is the separate mark. */
+  let peakFillDb   = METER_MIN
   let peakHoldDb   = METER_MIN  // peak-hold value (resets after 2s)
   let isClipping   = false      // true for 2s after hitting 0 dBFS
   const levelMeter = createLevelMeter({
     onState(state) {
-      meterFillDb = state.meterFillDb
+      peakFillDb = state.peakFillDb
       peakHoldDb = state.peakHoldDb
       isClipping = state.isClipping
     }
@@ -446,7 +447,7 @@
   })
   $: hasBlockingExitWork = exitGuard.blocking
   $: gainDb    = gainValue > 0 ? 20 * Math.log10(gainValue) : -Infinity
-  $: meterPct  = dbToMeterPct(meterFillDb)
+  $: meterPct  = dbToMeterPct(peakFillDb)
   $: peakPct   = dbToMeterPct(peakHoldDb)
 
   // ───────────────────────────────────────────────────────────────────
@@ -764,6 +765,7 @@
   function handleWritten(i16, attemptId, offset) {
     writtenRing?.push(i16)
     checkCoordinator.handleWritten(i16, { attemptId, offset })
+    checkLivePcm = checkCoordinator.livePcm()
   }
 
   /**
@@ -834,7 +836,14 @@
     // Ignore queued writes and the next, potentially mixed, worklet chunk.
     // This boundary affects only the check. Both copies keep every sample.
     const submitted = Math.max(0, (bytesWritten - 44) / 2)
+    checkLivePcm = null
     checkCoordinator.retry(submitted)
+  }
+
+  function beginCheckCapture() {
+    const submitted = Math.max(0, (bytesWritten - 44) / 2)
+    checkLivePcm = null
+    checkCoordinator.beginCapture(submitted)
   }
 
   function buildCheckPreview() {
@@ -853,7 +862,6 @@
   }
 
   function confirmRecordingCheck() { checkCoordinator.confirm() }
-  function rejectRecordingCheck() { checkCoordinator.reject() }
 
   // Serialises a retake roll with stopRecording so Stop never finalizes a
   // writer the roll is already closing.
@@ -1712,7 +1720,12 @@
   {micChangeFailed}
   {micFallback}
   {meterPct}
+  {peakPct}
+  {peakHoldDb}
   {isClipping}
+  bind:gainValue
+  {gainDb}
+  onGainInput={updateGain}
   audioRunning={audioState === 'running'}
   testVersion={checkView.testVersion}
   review={checkView.review}
@@ -1722,11 +1735,12 @@
   onFeedback={sendFeedback}
   onRequestReview={() => checkCoordinator.requestReview()}
   onRetry={retryCheck}
+  onBeginCapture={beginCheckCapture}
+  livePcm={checkLivePcm}
   onSelectMic={id => { selectedDeviceId = id; void changeMic() }}
   onListen={buildCheckPreview}
   onIssue={handleRecordingIssue}
   onConfirm={confirmRecordingCheck}
-  onReject={rejectRecordingCheck}
 />
 {#if checkView.canShow}
   <div class="check-pending" role="status">

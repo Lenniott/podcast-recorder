@@ -75,6 +75,17 @@ describe('createRecordingCheck', () => {
     expect(check.buildPreview(48000).size).toBe(44)
   })
 
+  it('resetBuffer() drops captured samples and keeps the sentence', () => {
+    const check = createRecordingCheck()
+    check.start()
+    const sentence = check.sentence
+    check.handleWritten(new Int16Array([1, 2, 3]))
+    check.resetBuffer()
+    expect(check.open).toBe(true)
+    expect(check.sentence).toBe(sentence)
+    expect(check.buildPreview(48000).size).toBe(44)
+  })
+
   it('sharePcm() is empty until start() has written samples', () => {
     const check = createRecordingCheck()
     expect(Array.from(check.sharePcm())).toEqual([])

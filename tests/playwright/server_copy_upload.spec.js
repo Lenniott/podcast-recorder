@@ -204,6 +204,11 @@ test('server copy percent pill progresses on both browsers and reaches complete 
 })
 
 test('post-stop wait modal shows a percentage and auto-closes once the copy completes', async ({ browser }) => {
+  // Chunks go up one at a time. A 350ms delay on each request plus a
+  // two-peer mic check leaves a real backlog after Stop; draining that
+  // and finalizing takes longer than the old 20s hide timeout.
+  test.setTimeout(90_000)
+
   const host = await browser.newPage()
   await stubYouTubeApi(host)
   const password = 'sc-wait-modal'
@@ -241,7 +246,7 @@ test('post-stop wait modal shows a percentage and auto-closes once the copy comp
   // Auto-close: the modal has no explicit close button (see
   // ServerCopyWaitModal.svelte's doc comment) — it must disappear on its
   // own the instant the upload state reaches `complete`.
-  await expect(waitModal).toBeHidden({ timeout: 20_000 })
+  await expect(waitModal).toBeHidden({ timeout: 45_000 })
   await expect(guestPeerRow(guest).locator('[data-testid="server-copy-line"]')).toHaveAttribute(
     'data-copy-state',
     'complete'

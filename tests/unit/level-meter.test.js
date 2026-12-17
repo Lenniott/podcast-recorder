@@ -25,6 +25,22 @@ describe('createLevelMeter', () => {
     expect(states.at(-1).dbLevel).toBeCloseTo(-40, 5)
   })
 
+  it('moves the live peak fill with the current peak instead of holding it', () => {
+    let t = 1000
+    const meter = createLevelMeter({ now: () => t })
+
+    meter.handleLevel(0.1, 0.5)
+    const afterHit = meter.state.peakFillDb
+    expect(afterHit).toBeGreaterThan(METER_MIN)
+    expect(meter.state.peakHoldDb).toBeCloseTo(-6.0206, 3)
+
+    t += 200
+    meter.handleLevel(0.01, 0.02)
+    expect(meter.state.peakFillDb).toBeLessThan(afterHit - 5)
+    expect(meter.state.peakHoldDb).toBeCloseTo(-6.0206, 3)
+    meter.close()
+  })
+
   it('uses peak for the hold marker and resets it after 2 seconds', () => {
     vi.useFakeTimers()
     const states = []
@@ -46,6 +62,21 @@ describe('createLevelMeter', () => {
     meter.handleLevel(0.1, 0.97)
     expect(meter.state.peakHoldDb).toBeGreaterThan(-0.5)
     expect(meter.state.isClipping).toBe(false)
+    meter.close()
+  })
+
+  it('keeps the peak hold at the top for as long as CLIP stays lit', () => {
+    vi.useFakeTimers()
+    const meter = createLevelMeter()
+    meter.handleLevel(0.2, 1)
+    vi.advanceTimersByTime(1500)
+    meter.handleLevel(0.2, 1)
+    vi.advanceTimersByTime(1500)
+    expect(meter.state.isClipping).toBe(true)
+    expect(meter.state.peakHoldDb).toBe(0)
+    vi.advanceTimersByTime(500)
+    expect(meter.state.isClipping).toBe(false)
+    expect(meter.state.peakHoldDb).toBe(METER_MIN)
     meter.close()
   })
 

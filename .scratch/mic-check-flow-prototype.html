@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PROTOTYPE: mic check flow</title>
+  <style>
+    html, body { background: #fff; color: #000; }
+    body { font: 16px/1.4 sans-serif; padding: 16px; max-width: 40rem; }
+    #count { font-size: 96px; font-weight: 700; line-height: 1; margin: 24px 0; }
+    .skip-subtle {
+      font-size: 12px;
+      color: #888;
+      background: none;
+      border: 0;
+      padding: 0;
+      text-decoration: underline;
+      cursor: pointer;
+    }
+    .after-listen { display: none; }
+    .after-listen.is-visible { display: block; }
+  </style>
+</head>
+<body>
+  <p><strong>PROTOTYPE — throwaway.</strong> Click through the mic check. No real audio. Question: does this order feel right before we change the real modal?</p>
+
+  <p>
+    Step: <span id="step">prep</span><br>
+    Mic: <span id="mic-name">Built-in microphone</span><br>
+    Check clip capturing: <span id="capturing">no</span><br>
+    Playing: <span id="playing">no</span><br>
+    Listened: <span id="listened">no</span>
+  </p>
+
+  <hr>
+
+  <section id="prep">
+    <h1>Mic check</h1>
+    <p>This is the mic this recording will use. When you are ready, you will read this sentence out loud:</p>
+    <p><em>“The quick brown fox jumps over the lazy dog.”</em></p>
+    <p>
+      <label>Microphone
+        <select id="mic">
+          <option>Built-in microphone</option>
+          <option>USB microphone</option>
+          <option>Headset</option>
+        </select>
+      </label>
+    </p>
+    <p>Live input: <meter id="meter" min="0" max="100" value="20"></meter> <span id="meter-label">20</span></p>
+    <p>
+      <button type="button" id="start">Start mic check</button>
+      <button type="button" id="skip-prep">Skip microphone check</button>
+    </p>
+  </section>
+
+  <section id="countdown" hidden>
+    <h1>Get ready</h1>
+    <p>Read the sentence when the count finishes.</p>
+    <p id="count">3</p>
+    <p><button type="button" class="skip-subtle" data-skip>Skip microphone check</button></p>
+  </section>
+
+  <section id="read" hidden>
+    <h1>Read aloud</h1>
+    <p>“The quick brown fox jumps over the lazy dog.”</p>
+    <p>Waveform (fake, growing while this check is capturing):</p>
+    <pre id="wave"></pre>
+    <p>
+      <button type="button" id="listen">Listen back</button>
+    </p>
+    <p><button type="button" class="skip-subtle" data-skip>Skip microphone check</button></p>
+  </section>
+
+  <section id="review" hidden>
+    <h1>Mic check</h1>
+    <p>
+      <label>Microphone
+        <select id="mic-review">
+          <option>Built-in microphone</option>
+          <option>USB microphone</option>
+          <option>Headset</option>
+        </select>
+      </label>
+    </p>
+    <p>Live input: <meter id="meter-review" min="0" max="100" value="20"></meter></p>
+    <p>
+      <button type="button" id="play">Play</button>
+      <button type="button" id="stop" hidden>Stop</button>
+    </p>
+    <pre id="wave-review"></pre>
+    <p><span id="time">0.0s</span> &nbsp; Drag to seek &nbsp; 4.0s</p>
+    <div id="after-listen" class="after-listen">
+      <p>
+        <button type="button" id="retry">retry mic check</button>
+      </p>
+      <p>
+        <button type="button" id="good">Sounds good</button>
+      </p>
+    </div>
+    <p id="play-status">Play the clip before continuing.</p>
+    <p><button type="button" class="skip-subtle" data-skip>Skip microphone check</button></p>
+  </section>
+
+  <section id="done" hidden>
+    <h1>Check passed</h1>
+    <p id="done-copy">Sounds good. This would continue the recording / Check Turn.</p>
+    <p><button type="button" id="again">Start over</button></p>
+  </section>
+
+  <script>
+    const STEPS = ['prep', 'countdown', 'read', 'review', 'done']
+    const CLIP_MS = 4000
+    const state = {
+      step: 'prep',
+      mic: 'Built-in microphone',
+      capturing: false,
+      playing: false,
+      listened: false,
+      waveform: '',
+      elapsed: 0,
+      countTimer: null,
+      waveTimer: null,
+      meterTimer: null,
+      playTimer: null
+    }
+
+    const els = {
+      step: document.getElementById('step'),
+      micName: document.getElementById('mic-name'),
+      capturing: document.getElementById('capturing'),
+      playing: document.getElementById('playing'),
+      listened: document.getElementById('listened'),
+      mic: document.getElementById('mic'),
+      micReview: document.getElementById('mic-review'),
+      meter: document.getElementById('meter'),
+      meterReview: document.getElementById('meter-review'),
+      meterLabel: document.getElementById('meter-label'),
+      count: document.getElementById('count'),
+      wave: document.getElementById('wave'),
+      waveReview: document.getElementById('wave-review'),
+      play: document.getElementById('play'),
+      stop: document.getElementById('stop'),
+      afterListen: document.getElementById('after-listen'),
+      time: document.getElementById('time'),
+      playStatus: document.getElementById('play-status')
+    }
+
+    function show(step) {
+      STEPS.forEach((name) => {
+        document.getElementById(name).hidden = name !== step
+      })
+      state.step = step
+      render()
+    }
+
+    function render() {
+      els.step.textContent = state.step
+      els.micName.textContent = state.mic
+      els.capturing.textContent = state.capturing ? 'yes' : 'no'
+      els.playing.textContent = state.playing ? 'yes' : 'no'
+      els.listened.textContent = state.listened ? 'yes' : 'no'
+      els.mic.value = state.mic
+      els.micReview.value = state.mic
+      els.micReview.disabled = state.playing
+      els.wave.textContent = state.waveform || '(waiting)'
+      els.waveReview.textContent = state.waveform || '(empty)'
+      els.play.hidden = state.playing
+      els.stop.hidden = !state.playing
+      els.afterListen.classList.toggle('is-visible', state.listened && !state.playing)
+      els.time.textContent = (state.elapsed / 1000).toFixed(1) + 's'
+      if (state.playing) {
+        els.playStatus.textContent = 'Playing. Retry and Sounds good wait until this stops.'
+      } else if (state.listened) {
+        els.playStatus.textContent = 'You heard the clip. Continue, or retry and maybe change the mic.'
+      } else {
+        els.playStatus.textContent = 'Play the clip before continuing.'
+      }
+    }
+
+    function stopTimers() {
+      clearInterval(state.countTimer)
+      clearInterval(state.waveTimer)
+      clearInterval(state.playTimer)
+      state.countTimer = null
+      state.waveTimer = null
+      state.playTimer = null
+    }
+
+    function resetToPrep() {
+      if (state.playing) return
+      stopTimers()
+      state.capturing = false
+      state.playing = false
+      state.listened = false
+      state.waveform = ''
+      state.elapsed = 0
+      show('prep')
+    }
+
+    function startCountdown() {
+      stopTimers()
+      state.capturing = false
+      state.playing = false
+      state.listened = false
+      state.waveform = ''
+      state.elapsed = 0
+      let n = 3
+      els.count.textContent = String(n)
+      show('countdown')
+      state.countTimer = setInterval(() => {
+        n -= 1
+        if (n === 0) {
+          stopTimers()
+          beginRead()
+          return
+        }
+        els.count.textContent = String(n)
+      }, 1000)
+    }
+
+    function beginRead() {
+      state.capturing = true
+      state.waveform = ''
+      show('read')
+      const bars = '▁▂▃▄▅▆▇█'
+      state.waveTimer = setInterval(() => {
+        const peak = bars[Math.floor(Math.random() * bars.length)]
+        state.waveform += peak
+        if (state.waveform.length > 40) state.waveform = state.waveform.slice(-40)
+        render()
+      }, 120)
+    }
+
+    function startPlay() {
+      if (state.playing) return
+      state.playing = true
+      state.elapsed = 0
+      render()
+      const started = Date.now()
+      state.playTimer = setInterval(() => {
+        state.elapsed = Math.min(CLIP_MS, Date.now() - started)
+        if (state.elapsed >= CLIP_MS) {
+          finishPlay()
+          return
+        }
+        render()
+      }, 100)
+    }
+
+    function finishPlay() {
+      clearInterval(state.playTimer)
+      state.playTimer = null
+      state.playing = false
+      state.listened = true
+      state.elapsed = CLIP_MS
+      render()
+    }
+
+    function changeMic(value) {
+      if (state.playing) return
+      state.mic = value
+      if (state.step === 'review' || state.step === 'read' || state.step === 'countdown') {
+        resetToPrep()
+        return
+      }
+      render()
+    }
+
+    function skip() {
+      stopTimers()
+      state.capturing = false
+      state.playing = false
+      show('done')
+      document.querySelector('#done h1').textContent = 'Skipped'
+      document.getElementById('done-copy').textContent = 'Skip still leaves the take running, same as today.'
+    }
+
+    document.getElementById('start').onclick = startCountdown
+    document.getElementById('skip-prep').onclick = skip
+    document.querySelectorAll('[data-skip]').forEach((button) => {
+      button.onclick = skip
+    })
+    document.getElementById('listen').onclick = () => {
+      stopTimers()
+      state.capturing = false
+      state.playing = false
+      state.listened = false
+      state.elapsed = 0
+      show('review')
+    }
+    els.play.onclick = startPlay
+    els.stop.onclick = finishPlay
+    document.getElementById('retry').onclick = () => {
+      if (!state.listened || state.playing) return
+      resetToPrep()
+    }
+    document.getElementById('good').onclick = () => {
+      if (!state.listened || state.playing) return
+      stopTimers()
+      show('done')
+      document.querySelector('#done h1').textContent = 'Check passed'
+      document.getElementById('done-copy').textContent = 'Sounds good. This would continue the recording / Check Turn.'
+    }
+    document.getElementById('again').onclick = () => {
+      state.playing = false
+      resetToPrep()
+    }
+    els.mic.onchange = (event) => changeMic(event.target.value)
+    els.micReview.onchange = (event) => changeMic(event.target.value)
+
+    state.meterTimer = setInterval(() => {
+      const value = 15 + Math.floor(Math.random() * 70)
+      els.meter.value = value
+      els.meterReview.value = value
+      els.meterLabel.textContent = String(value)
+    }, 200)
+
+    render()
+  </script>
+</body>
+</html>
