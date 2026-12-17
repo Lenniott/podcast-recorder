@@ -6,7 +6,10 @@ import {
   passRecordingCheck,
   expandPresenceTable,
   presenceRow,
-  startViaGuestRequest
+  startViaGuestRequest,
+  localCopyFiles,
+  trackLiveSockets,
+  closeLiveSockets
 } from './helpers.js'
 
 test('a rejected listen-back does not pass the check and native controls can recover', async ({ page }) => {
@@ -94,4 +97,102 @@ test('host gets the guest test clip automatically without the guest clicking Lis
 
   await guest.close()
   await host.close()
+})
+
+test('guest requests review, seeks the same clip as the host and retries without rolling either take', async ({ browser }) => {
+  const host = await browser.newPage()
+  const guest = await browser.newPage()
+  await stubYouTubeApi(host)
+  await stubYouTubeApi(guest)
+  await trackLiveSockets(host)
+  const password = 'review-mic'
+  const url = await createRoom(host, { name: 'Review ' + Date.now(), password })
+  await joinAsGuest(guest, url, { name: 'Alex', password })
+  await host.getByRole('button', { name: 'Start Recording' }).click()
+  await passRecordingCheck(host)
+  const own = guest.getByRole('dialog')
+  const waiting = host.getByRole('dialog')
+  async function ask() {
+    await expect(async () => {
+      await own.getByText('Listen back').click()
+      await expect(own.getByText('Ask host to review')).toBeVisible({ timeout: 500 })
+    }).toPass({ timeout: 8000 })
+    await own.getByText('Ask host to review').click()
+    await expect(own.getByText('Yes, continue')).toHaveCount(0)
+    await expect(waiting.getByText('Review requested')).toBeVisible()
+  }
+  await ask()
+  const digest = dialog => dialog.locator('audio').evaluate(async el => {
+    const wav = await (await fetch(el.src)).arrayBuffer()
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', wav)))
+  })
+  expect(await digest(waiting)).toEqual(await digest(own))
+  await waiting.getByText('Request another test').click()
+  await expect(own.getByText(/host suggests/)).toBeVisible()
+  await own.getByRole('button', { name: 'Try again' }).click()
+  await expect(waiting.getByText('Waiting for recorded audio…')).toBeVisible()
+  await expect(own.getByRole('slider')).toHaveCount(0)
+  await ask()
+  await closeLiveSockets(host)
+  await expect(waiting.getByText('Review requested')).toBeHidden()
+  await expect(waiting.getByText('Review requested')).toBeVisible({ timeout: 12000 })
+  expect(await digest(waiting)).toEqual(await digest(own))
+  const audio = waiting.locator('audio')
+  await audio.evaluate(el => el.play())
+  await expect(waiting.getByText('Sounds good')).toBeEnabled()
+  await audio.evaluate(el => el.pause())
+  const seek = waiting.getByRole('slider', { name: 'Seek recorded audio' })
+  const box = await seek.boundingBox()
+  await seek.click({ position: { x: box.width * 0.7, y: 12 } })
+  await expect.poll(() => audio.evaluate(el => el.currentTime / el.duration)).toBeCloseTo(0.7, 1)
+  await waiting.getByText('Sounds good').click()
+  await expect(own.getByText('Your host approved this clip.')).toBeVisible()
+  await own.getByText('Yes, continue').click()
+  await expect(host.getByTestId('check-turn')).toHaveAttribute('data-both-turns-passed', 'true')
+  expect(await localCopyFiles(host)).toHaveLength(1)
+  expect(await localCopyFiles(guest)).toHaveLength(1)
+  await guest.close()
+  await host.close()
+})
+
+test('changing microphones clears playback and a disconnected track cannot pass the check', async ({ page }) => {
+  await stubYouTubeApi(page)
+  await page.addInitScript(() => {
+    const media = navigator.mediaDevices
+    const open = media.getUserMedia.bind(media)
+    const list = media.enumerateDevices.bind(media)
+    media.enumerateDevices = async () => [...await list(), { deviceId: 'second', label: 'Second mic', kind: 'audioinput' }]
+    media.getUserMedia = async constraints => {
+      if (window.noInput) throw new DOMException('Disconnected', 'NotFoundError')
+      if (constraints.audio?.deviceId?.exact !== 'second') return open(constraints)
+      const stream = await open({ audio: true })
+      const track = stream.getAudioTracks()[0]
+      track.getSettings = () => ({ deviceId: 'second' })
+      window.unplug = () => {
+        window.noInput = true
+        track.stop()
+        track.dispatchEvent(new Event('ended'))
+      }
+      return stream
+    }
+  })
+  await createRoom(page, { name: 'Switch ' + Date.now(), password: 'mic-switch' })
+  await page.getByRole('button', { name: 'Start Recording' }).click()
+  const dialog = page.getByRole('dialog')
+  const listen = async () => {
+    await expect(async () => {
+      await dialog.getByText('Listen back').click()
+      await expect(dialog.getByText('Yes, continue')).toBeVisible({ timeout: 500 })
+    }).toPass({ timeout: 8000 })
+  }
+  await listen()
+  await dialog.getByRole('combobox').selectOption('second')
+  await expect(dialog.getByText('Yes, continue')).toHaveCount(0)
+  await expect(dialog.getByRole('slider')).toHaveCount(0)
+  await listen()
+  await page.evaluate(() => window.unplug())
+  await expect(dialog.getByText(/Microphone disconnected/)).toBeVisible()
+  await expect(dialog.getByText('Listen back')).toBeDisabled()
+  await expect(dialog.getByText('Yes, continue')).toHaveCount(0)
+  expect(await localCopyFiles(page)).toHaveLength(1)
 })

@@ -1,7 +1,6 @@
 /**
  * Wire format for the record-start listen-back clip shared with the other
- * peer. PCM only — the host rebuilds a WAV locally. Size is capped so a
- * JSON WebSocket never carries the full 30s preview buffer.
+ * peer. PCM only — the host rebuilds a WAV locally. Both players use the same bounded snapshot.
  *
  * The same `recording_check` message also carries Check Turn (`turn`) so
  * the other peer can show stay-quiet vs their own modal. That is not a

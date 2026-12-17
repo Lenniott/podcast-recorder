@@ -20,16 +20,12 @@ export const CHECK_SENTENCES = [
   'Bright vixens jump; dozy fowl quack.'
 ]
 
-const DEFAULT_MAX_PREVIEW_SAMPLES = 30 * 48000
-
 export function createRecordingCheck({
-  maxPreviewSamples = DEFAULT_MAX_PREVIEW_SAMPLES,
   shareAfterSamples = SHARE_AFTER_SAMPLES,
   maxShareSamples = MAX_SHARE_SAMPLES
 } = {}) {
   let open = false
   let sentence = ''
-  let collecting = false
   let chunks = []
   let sampleCount = 0
   let autoShareReady = false
@@ -41,15 +37,21 @@ export function createRecordingCheck({
     sampleCount = 0
     autoShareReady = false
     autoShareConsumed = false
-    collecting = true
     open = true
   }
 
   function handleWritten(i16) {
-    if (!collecting || sampleCount >= maxPreviewSamples) return
+    if (!open || !i16.length) return
     chunks.push(i16)
     sampleCount += i16.length
-    if (!autoShareReady && sampleCount >= shareAfterSamples) autoShareReady = true
+    // Bound only the listen-back. A slow reader can speak at any time.
+    while (sampleCount > maxShareSamples) {
+      const drop = Math.min(chunks[0].length, sampleCount - maxShareSamples)
+      if (drop === chunks[0].length) chunks.shift()
+      else chunks[0] = chunks[0].subarray(drop)
+      sampleCount -= drop
+    }
+    if (sampleCount >= shareAfterSamples) autoShareReady = true
   }
 
   function buildPreview(sampleRate) {
@@ -57,14 +59,11 @@ export function createRecordingCheck({
   }
 
   function sharePcm() {
-    const n = Math.min(sampleCount, maxShareSamples)
-    const out = new Int16Array(n)
+    const out = new Int16Array(sampleCount)
     let offset = 0
-    for (const c of chunks) {
-      if (offset >= n) break
-      const take = Math.min(c.length, n - offset)
-      out.set(c.subarray(0, take), offset)
-      offset += take
+    for (const chunk of chunks) {
+      out.set(chunk, offset)
+      offset += chunk.length
     }
     return out
   }
@@ -77,7 +76,6 @@ export function createRecordingCheck({
 
   function closeAndClear() {
     open = false
-    collecting = false
     chunks = []
     sampleCount = 0
     autoShareReady = false

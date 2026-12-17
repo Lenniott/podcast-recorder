@@ -1,6 +1,6 @@
 <script>
-  import { onDestroy } from "svelte";
-  import { Check, Mic, Play, X } from "$lib/icons";
+  import CheckPlayback from "./CheckPlayback.svelte";
+  import { Check, Play, X } from "$lib/icons";
   import Model from "$lib/Model.svelte";
   import { stayQuietCopy } from "$lib/recording/recording-check-share.js";
 
@@ -12,7 +12,24 @@
   export let open = false;
   export let sentence = "";
   export let micLabel = "";
-  // () => Blob | null — parent builds it from confirmed-written chunks only.
+  export let devices = [];
+  export let selectedDeviceId = "";
+  export let micConnected = false;
+  export let openingMic = false;
+  export let micChangeFailed = false;
+  export let micFallback = false;
+  export let audioRunning = true;
+  export let meterPct = 0;
+  export let isClipping = false;
+  export let testVersion = 0;
+  export let canAsk = false;
+  export let review = null;
+  export let guestName = "";
+  export let guestClip = null;
+  export let onSelectMic = () => {};
+  export let onRetry = () => {};
+  export let onRequestReview = () => {};
+  export let onFeedback = () => {};
   export let onListen = () => null;
   export let onIssue = () => {};
   export let onConfirm = () => {};
@@ -23,39 +40,35 @@
   // this peer's own modal. Derived from sequence turn, never mic level.
   export let quietRole = "";
 
-  let audioEl;
-  let previewUrl = null;
+  let player;
+  let clip = null;
   let hasListened = false;
   let listenError = "";
+  let heardGuest = null;
+  let sent = null;
+  let version;
+
+  $: ready = micConnected && audioRunning && !openingMic;
+  $: if (!open || testVersion !== version) {
+    version = testVersion;
+    cleanup();
+  }
+  $: if (guestClip !== heardGuest) heardGuest = null;
+  $: if (guestClip !== sent?.clip) sent = null;
 
   function handleListen() {
-    listenError = "";
-    const blob = onListen();
-    if (!blob || blob.size <= 44) {
-      // 44 bytes = an empty WAV header, nothing recorded yet
-      listenError = "Nothing recorded yet — give it a second and try again.";
-      return;
-    }
-    cleanup();
-    previewUrl = URL.createObjectURL(blob);
-    const url = previewUrl;
-    // Keep the element mounted and start directly in the click, without
-    // waiting for a render to create it or install its source.
-    audioEl.src = url;
-    audioEl.play().catch(error => {
-      // A dismissal or a newer Listen click can abort the old play request.
-      if (previewUrl !== url) return;
-      hasListened = false;
-      listenError = "Could not play the listen-back. Try the audio player’s Play button or Listen back again.";
-      onIssue({ code: 'check-playback-failed', severity: 'warning', destination: 'playback',
-        message: 'Could not start microphone check playback.', error });
-    });
+    if (!ready) return;
+    if (!clip?.locked) clip = onListen();
+    listenError = clip ? "" : "Waiting for recorded sound. Speak and try again.";
+    if (clip) player.play(clip);
   }
 
-  function handlePlaying() {
-    if (!previewUrl) return;
-    hasListened = true;
-    listenError = "";
+  function handlePlaying(current, waveform) {
+    if (current === clip) hasListened = !waveform.silent;
+  }
+
+  function feedback(decision) {
+    if (onFeedback(guestClip, decision)) sent = { clip: guestClip, decision };
   }
 
   function handleConfirm() {
@@ -81,8 +94,6 @@
     }
   }
 
-  $: if (!open) cleanup();
-
   function handleReject() {
     cleanup();
     onReject();
@@ -90,31 +101,18 @@
 
   // Hidden until listen-back succeeds. Model draws the buttons; this
   // dialog only supplies the labels and what they do.
-  $: checkActions = hasListened
+  $: checkActions = hasListened && ready && review !== "waiting" && review !== "retry"
     ? [
         { label: "Yes, continue", onClick: handleConfirm, primary: true, icon: Check },
-        { label: "Something’s wrong", onClick: handleReject, icon: X },
+        { label: "Something’s wrong · Full retake", onClick: handleReject, icon: X },
       ]
     : [];
 
-  // handleConfirm/handleReject both call this before closing, so local
-  // state (the object URL, the audio element) never leaks into the next
-  // take's check.
   function cleanup() {
-    // Invalidate pending play promises before pausing/releasing the source.
-    const url = previewUrl;
-    previewUrl = null;
-    if (audioEl) {
-      audioEl.pause();
-      audioEl.removeAttribute('src');
-      audioEl.load();
-    }
-    if (url) URL.revokeObjectURL(url);
+    clip = null;
     hasListened = false;
     listenError = "";
   }
-
-  onDestroy(cleanup);
 </script>
 
 <svelte:window on:keydown={handleKey} />
@@ -122,7 +120,7 @@
 <Model
   {open}
   labelledBy="check-title"
-  actionPrompt={hasListened ? "Sound good?" : ""}
+  actionPrompt={hasListened ? "Sound good? A full retake starts a new file for everyone." : ""}
   actions={checkActions}
 >
   <button
@@ -137,21 +135,42 @@
   </button>
   <div class="check-badge">● Recording</div>
   <h2 id="check-title">Test your microphone?</h2>
-  <p class="check-mic" title={micLabel || undefined}>
-    <Mic />
-    <span>{micLabel || "Unknown microphone"}</span>
-  </p>
-  <p class="check-hint">Read this sentence out loud:</p>
-
-  <div class="check-sentence">"{sentence}"</div>
-
+  <label for="check-input">Microphone</label>
+  <select id="check-input" value={selectedDeviceId} disabled={openingMic || !devices.length}
+    on:change={event => onSelectMic(event.currentTarget.value)}>
+    {#each devices as device, i}
+      <option value={device.deviceId}>{device.label || "Microphone " + (i + 1)}</option>
+    {/each}
+  </select>
+  <div class="level" aria-hidden="true"><div style:width={meterPct + '%'}></div></div>
+  <p class="check-hint">Live input {isClipping ? "· Clipping" : ""}</p>
+  {#if openingMic}
+    <p class="check-hint">Opening microphone…</p>
+  {:else if !micConnected}
+    <p class="check-error">Microphone disconnected. Connect or select a microphone.</p>
+    <button class="btn-secondary" on:click={() => onSelectMic(selectedDeviceId)}>Reconnect microphone</button>
+  {:else if !audioRunning}
+    <p class="check-error">Audio paused. Click to resume before testing.</p>
+  {:else if micChangeFailed || micFallback}
+    <p class="check-error">{micChangeFailed ? "Could not open the selected microphone." : "Microphone changed automatically."} Test the connected input ({micLabel}).</p>
+  {/if}
+  <p class="check-hint">Read aloud, then listen to the last eight seconds.</p>
+  <div class="check-sentence">“{sentence}”</div>
   <div class="check-actions">
-    <button type="button" class="btn-secondary" on:click={handleListen}>
+    <button type="button" class="btn-secondary" disabled={!ready} on:click={handleListen}>
       <Play /> Listen back
     </button>
-    <audio bind:this={audioEl} hidden={!previewUrl} on:playing={handlePlaying} controls></audio>
+    <button type="button" class="btn-ghost" disabled={!ready} on:click={onRetry}>Try again</button>
   </div>
-
+  <CheckPlayback bind:this={player} {clip} onPlaying={handlePlaying} {onIssue} />
+  {#if canAsk && hasListened && !review}
+    <button class="btn-secondary" on:click={onRequestReview}>Ask host to review</button>
+  {/if}
+  {#if review}
+    <p class="check-hint" role="status">
+      {review === "approved" ? "Your host approved this clip." : review === "retry" ? "Your host suggests another test. Try again or choose another microphone." : canAsk ? "Waiting for your host to review this clip…" : "Host disconnected. Wait for reconnection or skip the check."}
+    </p>
+  {/if}
   {#if listenError}
     <p class="check-error">{listenError}</p>
   {/if}
@@ -161,6 +180,22 @@
   <div class="check-badge">● Recording</div>
   <h2 id="check-wait-title">{retaking ? 'Preparing a fresh check' : 'Stay quiet for a moment'}</h2>
   {#if quietRole}<p class="check-hint" data-testid="check-quiet">{stayQuietCopy(quietRole)}</p>{/if}
+  {#if quietRole === "guest" && !retaking}
+    {#if guestClip}
+      <h3>{guestName} · {guestClip.micLabel || "Unknown microphone"}</h3>
+      <p class="check-hint">{guestClip.requested ? "Review requested" : guestClip.locked ? "Guest’s listen-back" : "Early sample · Waiting for the guest to listen back"}</p>
+      <CheckPlayback clip={guestClip} onPlaying={(current, wave) => heardGuest = wave.silent ? null : current} {onIssue} />
+      {#if guestClip.locked}
+        <div class="check-actions">
+          <button class="btn-primary" disabled={heardGuest !== guestClip} on:click={() => feedback("approved")}>Sounds good</button>
+          <button class="btn-secondary" on:click={() => feedback("retry")}>Request another test</button>
+        </div>
+        {#if sent}<p class="check-hint" role="status">{sent.decision === "approved" ? "Approval sent" : "Another test requested"}</p>{/if}
+      {/if}
+    {:else}
+      <p class="check-hint">Waiting for recorded audio…</p>
+    {/if}
+  {/if}
   <button type="button" class="btn-secondary" on:click={handleDismiss} use:focusControl>Back to room</button>
 </Model>
 
@@ -188,27 +223,15 @@
     padding-right: 28px;
   }
 
-  .check-mic {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 0 0 32px;
-    padding-right: 28px;
-    color: var(--muted, #a1a1aa);
-    font-size: 13px;
-    min-width: 0;
-  }
-  .check-mic span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
+  label, h3 { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+  select { width: 100%; padding: 8px; margin: 4px 0 8px; background: var(--bg); color: inherit; border: 1px solid var(--border); border-radius: 6px; }
+  .level { height: 5px; background: var(--border); border-radius: 4px; overflow: hidden; }
+  .level div { height: 100%; background: var(--success-text); }
   .check-hint {
     color: var(--muted, #a1a1aa);
     font-size: 13px;
     line-height: 1.5;
-    margin: 0 0 4px;
+    margin: 4px 0 10px;
   }
 
   .check-sentence {
@@ -223,15 +246,15 @@
   }
 
   .check-actions {
+    margin-bottom: 8px;
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
     gap: 10px;
     align-items: stretch;
   }
 
-  .check-actions audio {
-    width: 100%;
-  }
+  .check-actions button { flex: 1 1 auto; }
+
 
   .check-error {
     color: var(--warn-text);

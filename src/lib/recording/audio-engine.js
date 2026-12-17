@@ -19,6 +19,7 @@ export function createAudioEngine({
   onChunk,
   onIssue,
   onMicConnected,
+  onMicDisconnected,
   onAudioState,
   loadDevices,
   getDevices,
@@ -58,6 +59,7 @@ export function createAudioEngine({
   // The track ended. Ask for another listed device; a quiet open track never gets here.
   function micEnded() {
     micConnected = false
+    onMicDisconnected?.()
     void requestMicrophone()
   }
 
@@ -102,6 +104,7 @@ export function createAudioEngine({
       // has to go before another can start. The worklet records zeros meanwhile.
       const previousId = micDeviceId
       releaseMic()
+      onMicDisconnected?.()
       try {
         nextStream = await openMicrophone(deviceId)
       } catch (retryError) {
@@ -121,7 +124,8 @@ export function createAudioEngine({
     }
     let nextSource
     try {
-      if (!nextStream.getAudioTracks().length) throw new Error('Microphone has no audio track')
+      const track = nextStream.getAudioTracks()[0]
+      if (!track || track.readyState === 'ended') throw new Error('Microphone has no active audio track')
       nextSource = audioCtx.createMediaStreamSource(nextStream)
       nextSource.connect(gainNode)
     } catch (error) {
@@ -265,10 +269,15 @@ export function createAudioEngine({
   return {
     init,
     async changeMic(deviceId) {
-      try { await switchMic(deviceId); setMicFallback(false) } catch (error) {
+      try {
+        await switchMic(deviceId)
+        setMicFallback(false)
+        return true
+      } catch (error) {
         setSelectedDeviceId(micDeviceId)
         report('mic-disconnected', 'Selected microphone could not be connected.', error)
         if (!micConnected && !closed) await requestMicrophone()
+        return false
       }
     },
     switchMic,

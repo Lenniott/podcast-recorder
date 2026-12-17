@@ -65,7 +65,10 @@
  *                                          Presence replays `check` and `checkTurn`;
  *                                          registerResync re-announces visibility and
  *                                          confirmed preview without starting a round.
- *   { type: 'recording_check_preview', sampleRate, pcm }
+ *   { type: 'recording_check_clear', sessionId, roundId } — invalidates the sender's clip.
+ *   { type: 'recording_check_feedback', target, sessionId, roundId, attemptId, clipId, decision }
+ *                                        — host feedback on a single guest clip, never a turn change.
+ *   { type: 'recording_check_preview', sampleRate, pcm, clipId, locked, micLabel, requested }
  *                                        — one-shot Int16 PCM (base64) from confirmed
  *                                          writes during the listen-back check. Relayed
  *                                          to the other peer, never stored, never
@@ -1135,7 +1138,23 @@ export function setupWss(wss) {
         sendPresence(slug)
       }
 
+      if (clientId && (msg.type === 'recording_check_clear' || msg.type === 'recording_check_feedback')) {
+        const check = roomRecording(slug).check
+        if (room.get(clientId)?.ws !== ws || !check || msg.sessionId !== check.sessionId || msg.roundId !== check.roundId) return
+        const identity = { sessionId: check.sessionId, roundId: check.roundId, clientId }
+        if (msg.type === 'recording_check_clear') {
+          broadcast(slug, { type: msg.type, ...identity }, clientId)
+        } else if (peer.role === 'host' && check.turn === 'guest' && ['approved', 'retry'].includes(msg.decision)) {
+          const guest = room.get(msg.target)
+          if (guest?.role !== 'guest' || !guest.checking) return
+          send(guest.ws, { type: msg.type, ...identity, attemptId: msg.attemptId,
+            clipId: msg.clipId, decision: msg.decision })
+        }
+        return
+      }
+
       if (msg.type === 'recording_check_preview' && clientId) {
+        if (room.get(clientId)?.ws !== ws) return
         const sampleRate = Number(msg.sampleRate)
         if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 96000) return
         const pcm = decodeInt16PcmBase64(msg.pcm)
@@ -1145,6 +1164,10 @@ export function setupWss(wss) {
         broadcast(slug, {
           ...(msg.sessionId ? { sessionId: msg.sessionId, roundId: msg.roundId, attemptId: msg.attemptId } : {}),
           type: 'recording_check_preview',
+          clipId: String(msg.clipId || '').slice(0, 64),
+          locked: msg.locked === true,
+          requested: msg.requested === true,
+          micLabel: String(msg.micLabel || '').slice(0, 80),
           clientId,
           sampleRate,
           pcm: msg.pcm
