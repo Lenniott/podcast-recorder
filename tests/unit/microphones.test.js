@@ -1,5 +1,9 @@
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { createMicrophoneManager, watchMicrophoneDisconnect, listMicrophones, openMicrophone } from '../../src/lib/recording/microphones.js'
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 it('does not open another microphone while the current track is live', async () => {
   const switchMic = vi.fn()
@@ -101,6 +105,48 @@ it('opens the chosen microphone instead of the system default when processing is
     autoGainControl: false,
     channelCount: 1
   })
+})
+
+it('stops a microphone that finishes opening after the timeout', async () => {
+  vi.useFakeTimers()
+  let resolveOpen
+  const track = { stop: vi.fn(), applyConstraints: vi.fn(async () => {}) }
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] }
+  const mediaDevices = {
+    getUserMedia: vi.fn(() => new Promise(resolve => { resolveOpen = resolve }))
+  }
+
+  const opening = openMicrophone('yeti', mediaDevices, 40)
+  const timedOut = expect(opening).rejects.toThrow('Microphone did not open in time')
+  await vi.advanceTimersByTimeAsync(40)
+  await timedOut
+
+  resolveOpen(stream)
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(track.stop).toHaveBeenCalledOnce()
+})
+
+it('stops a microphone whose constraint update fails after the timeout', async () => {
+  vi.useFakeTimers()
+  let rejectConstraints
+  const track = {
+    stop: vi.fn(),
+    applyConstraints: vi.fn(() => new Promise((_, reject) => { rejectConstraints = reject }))
+  }
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] }
+  const mediaDevices = { getUserMedia: vi.fn(async () => stream) }
+
+  const opening = openMicrophone('yeti', mediaDevices, 40)
+  const timedOut = expect(opening).rejects.toThrow('Microphone did not open in time')
+  await Promise.resolve()
+  await vi.advanceTimersByTimeAsync(40)
+  await timedOut
+
+  rejectConstraints(new Error('constraints failed'))
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(track.stop).toHaveBeenCalledOnce()
 })
 
 it('lists audio inputs without attempting to open or qualify them', async () => {

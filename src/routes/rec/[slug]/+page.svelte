@@ -3,7 +3,7 @@
   import { onMount, onDestroy, tick } from 'svelte'
   import { browser } from '$app/environment'
   import { page } from '$app/stores'
-  import { buildWavHeader, float32ToInt16, buildWavBlob } from '$lib/recording/audio-utils.js'
+  import { buildWavHeader, float32ToInt16 } from '$lib/recording/audio-utils.js'
   import { createRecordingSession as createCaptureSession } from '$lib/recording/recording-session.js'
   import { createServerCopyUpload } from '$lib/server-copy/server-copy-upload.js'
   import {
@@ -119,6 +119,8 @@
   let devices = []             // MediaDeviceInfo[]
   let selectedDeviceId = ''
   let micPermission = 'prompt' // prompt | granted | denied
+  let micConnected = false
+  let micChangeFailed = false
   let openingMic = false
   let openingMicDepth = 0
   let micFallback = false      // true after the open track ended and recording continued on another listed mic
@@ -137,7 +139,7 @@
   let recordingSeconds = 0
   let recordingStartedAtMs = null
   let recordingTimer = null
-  let bytesWritten = 0         // display-only running total (updates immediately, not disk-confirmed)
+  let bytesWritten = 0         // submitted bytes including header, never proof of a confirmed write
   let recordingSampleRate = 48000
   let captureSession = null    // one take's local file + server copy — see recording-session.js
   let rollingAttempt = false   // retake seals the file and leaves capture running
@@ -197,8 +199,10 @@
   let bothTurnsPassed = false
   let stayQuietRole = null
   let checkView = {}
+  let checkLivePcm = null
   const checkCoordinator = createCheckTurnCoordinator({
     getContext: () => ({ participantId: clientId, role: data.isHostClaim ? 'host' : 'guest',
+      micLabel, micReady: micConnected && !openingMic && audioState === 'running',
       peers, connected: wsStatus === 'connected', recording: recordingState === 'recording',
       attemptId: captureTakeName, activeDialog: stopConfirmOpen || guestRequestOpen || awaitingHostAction || savePromptName }),
     send: message => room.send(message),
@@ -209,8 +213,8 @@
       startTakeCountdownTick()
     },
     resetTakeMarker: () => resetTakeMarker(),
-    onPreviewReady: ({ pcm, sessionId, roundId, attemptId }) => room.send({
-      type: 'recording_check_preview', sessionId, roundId, attemptId,
+    onPreviewReady: ({ pcm, ...clip }) => room.send({
+      type: 'recording_check_preview', ...clip, requested: checkView.review === 'waiting',
       sampleRate: recordingSampleRate, pcm: encodeInt16PcmBase64(pcm)
     }),
     onChange: view => {
@@ -331,13 +335,13 @@
   let gainValue   = 1.0        // linear multiplier (1.0 = 0 dB)
 
   // ─── dBFS meter ──────────────────────────────────────────────────────
-  /** Smoothed RMS for the green bar. Peak only drives the hold line. */
-  let meterFillDb  = METER_MIN
+  /** Live peak fill for the moving bar. Peak hold is the separate mark. */
+  let peakFillDb   = METER_MIN
   let peakHoldDb   = METER_MIN  // peak-hold value (resets after 2s)
   let isClipping   = false      // true for 2s after hitting 0 dBFS
   const levelMeter = createLevelMeter({
     onState(state) {
-      meterFillDb = state.meterFillDb
+      peakFillDb = state.peakFillDb
       peakHoldDb = state.peakHoldDb
       isClipping = state.isClipping
     }
@@ -354,7 +358,13 @@
       if (captureSession) captureSession.reportIssue(issue)
       else handleRecordingIssue(issue)
     },
+    onMicDisconnected() {
+      micConnected = false
+      retryCheck()
+    },
     onMicConnected() {
+      micConnected = true
+      retryCheck()
       injectReconnectMarker()
       void loadDevices()
     },
@@ -437,7 +447,7 @@
   })
   $: hasBlockingExitWork = exitGuard.blocking
   $: gainDb    = gainValue > 0 ? 20 * Math.log10(gainValue) : -Infinity
-  $: meterPct  = dbToMeterPct(meterFillDb)
+  $: meterPct  = dbToMeterPct(peakFillDb)
   $: peakPct   = dbToMeterPct(peakHoldDb)
 
   // ───────────────────────────────────────────────────────────────────
@@ -681,7 +691,8 @@
   /** User manually picked a new mic from the dropdown */
   async function changeMic() {
     micFallback = false
-    rememberMic()
+    micChangeFailed = false
+    retryCheck()
     beginOpeningMic()
     try {
       if (!audioEngineReady) {
@@ -692,7 +703,8 @@
           return
         }
       }
-      await audioEngine.changeMic(selectedDeviceId)
+      micChangeFailed = !await audioEngine.changeMic(selectedDeviceId)
+      if (!micChangeFailed) rememberMic()
     } finally {
       endOpeningMic()
     }
@@ -750,9 +762,10 @@
    * local write (see capture-writer.js's onWritten). Feeds the waveform and,
    * while a check is open, the listen-back buffer.
    */
-  function handleWritten(i16, attemptId) {
+  function handleWritten(i16, attemptId, offset) {
     writtenRing?.push(i16)
-    checkCoordinator.handleWritten(i16, { attemptId })
+    checkCoordinator.handleWritten(i16, { attemptId, offset })
+    checkLivePcm = checkCoordinator.livePcm()
   }
 
   /**
@@ -800,41 +813,55 @@
   }
 
   function applyCheckPreview(msg) {
-    if (!checkCoordinator.acceptsPreview(msg)) return
+    if (!data.isHostClaim || !checkCoordinator.acceptsPreview(msg)) return
     const pcm = decodeInt16PcmBase64(msg.pcm)
     const id = String(msg.clientId || '')
     const sampleRate = Number(msg.sampleRate)
     if (!pcm || !id || !Number.isFinite(sampleRate)) return
-    const blob = buildWavBlob([pcm], sampleRate)
-    const prev = checkPreviewByClientId[id]
-    if (prev) URL.revokeObjectURL(prev)
-    checkPreviewByClientId = { ...checkPreviewByClientId, [id]: URL.createObjectURL(blob) }
+    const { sessionId, roundId, attemptId, clipId, micLabel, locked, requested } = msg
+    checkPreviewByClientId = { ...checkPreviewByClientId,
+      [id]: { pcm, sampleRate, clientId: id, sessionId, roundId, attemptId, clipId, micLabel, locked, requested } }
   }
 
   function pruneCheckPreviews(nextPeers) {
-    const keep = new Set(
-      nextPeers.filter((p) => p.recording).map((p) => p.clientId)
-    )
-    const next = {}
-    let changed = false
-    for (const [id, url] of Object.entries(checkPreviewByClientId)) {
-      if (keep.has(id)) next[id] = url
-      else {
-        URL.revokeObjectURL(url)
-        changed = true
-      }
-    }
-    if (changed) checkPreviewByClientId = next
+    const keep = new Set(nextPeers.filter(p => p.recording).map(p => p.clientId))
+    checkPreviewByClientId = Object.fromEntries(Object.entries(checkPreviewByClientId).filter(([id]) => keep.has(id)))
   }
 
   function clearAllCheckPreviews() {
-    for (const url of Object.values(checkPreviewByClientId)) URL.revokeObjectURL(url)
     checkPreviewByClientId = {}
   }
 
-  function buildCheckPreview() { return checkCoordinator.buildPreview(recordingSampleRate) }
+  function retryCheck() {
+    // Ignore queued writes and the next, potentially mixed, worklet chunk.
+    // This boundary affects only the check. Both copies keep every sample.
+    const submitted = Math.max(0, (bytesWritten - 44) / 2)
+    checkLivePcm = null
+    checkCoordinator.retry(submitted)
+  }
+
+  function beginCheckCapture() {
+    const submitted = Math.max(0, (bytesWritten - 44) / 2)
+    checkLivePcm = null
+    checkCoordinator.beginCapture(submitted)
+  }
+
+  function buildCheckPreview() {
+    const clip = checkCoordinator.listen()
+    return clip && { ...clip, sampleRate: recordingSampleRate }
+  }
+
+  $: checkGuest = peers.find(p => p.clientId !== clientId && p.role === 'guest')
+  $: guestClip = checkGuest && checkPreviewByClientId[checkGuest.clientId]
+
+  function sendFeedback(clip, decision) {
+    if (!clip || guestClip !== clip || wsStatus !== 'connected') return false
+    const { sessionId, roundId, attemptId, clipId, clientId: target } = clip
+    room.send({ type: 'recording_check_feedback', sessionId, roundId, attemptId, clipId, target, decision })
+    return true
+  }
+
   function confirmRecordingCheck() { checkCoordinator.confirm() }
-  function rejectRecordingCheck() { checkCoordinator.reject() }
 
   // Serialises a retake roll with stopRecording so Stop never finalizes a
   // writer the roll is already closing.
@@ -1016,7 +1043,7 @@
       file: writable,
       upload,
       stopCapture: () => audioEngine.stopCapture(),
-      onWritten: i16 => handleWritten(i16, takeName),
+      onWritten: (i16, offset) => handleWritten(i16, takeName, offset),
       onIssue: handleRecordingIssue,
       onLocalFinished: result => {
         if (sessionDestroyed) return
@@ -1228,10 +1255,12 @@
     },
     onMessage(msg) {
       if (msg.type === 'presence') {
+        const hostReturned = !data.isHostClaim && !hostIsPresent() && msg.peers.some(p => p.role === 'host')
         peers = msg.peers
         pruneCheckPreviews(msg.peers)
         checkCoordinator.receive(msg)
         checkCoordinator.contextChanged()
+        if (hostReturned) checkCoordinator.resync()
       }
       if (msg.type === 'recording_session') checkCoordinator.receive(msg)
       // Exclusive reply to our own 'join' — see ws-rooms.js's doc comment.
@@ -1328,6 +1357,11 @@
       // its collapse toggle when the panel is shut), not a tab-strip pill.
       if (msg.type === 'transcript_activity') researchPanel?.applyTranscriptActivity?.(msg)
       if (msg.type === 'recording_check_preview') applyCheckPreview(msg)
+      if (msg.type === 'recording_check_feedback') checkCoordinator.receive(msg)
+      if (msg.type === 'recording_check_clear' && checkCoordinator.acceptsPreview(msg)) {
+        delete checkPreviewByClientId[msg.clientId]
+        checkPreviewByClientId = { ...checkPreviewByClientId }
+      }
       if (msg.type === RECORDING_SESSION_TYPE || msg.type === RECORDING_SESSION_REQUEST_TYPE) {
         const wasAwaiting = recordingSession?.awaitingHost || null
         void recordingSession.onMessage(msg).then(() => {
@@ -1350,6 +1384,7 @@
     },
     onStatusChange(status) {
       wsStatus = status
+      if (status !== 'connected') clearAllCheckPreviews()
       syncStopUi()
     }
   })
@@ -1678,10 +1713,34 @@
   retaking={checkView.presentation === 'retaking'}
   onDismiss={() => checkCoordinator.dismiss()}
   {micLabel}
+  {devices}
+  {selectedDeviceId}
+  {openingMic}
+  {micConnected}
+  {micChangeFailed}
+  {micFallback}
+  {meterPct}
+  {peakPct}
+  {peakHoldDb}
+  {isClipping}
+  bind:gainValue
+  {gainDb}
+  onGainInput={updateGain}
+  audioRunning={audioState === 'running'}
+  testVersion={checkView.testVersion}
+  review={checkView.review}
+  canAsk={!data.isHostClaim && wsStatus === 'connected' && peers.some(p => p.role === 'host')}
+  guestName={checkGuest?.name}
+  {guestClip}
+  onFeedback={sendFeedback}
+  onRequestReview={() => checkCoordinator.requestReview()}
+  onRetry={retryCheck}
+  onBeginCapture={beginCheckCapture}
+  livePcm={checkLivePcm}
+  onSelectMic={id => { selectedDeviceId = id; void changeMic() }}
   onListen={buildCheckPreview}
   onIssue={handleRecordingIssue}
   onConfirm={confirmRecordingCheck}
-  onReject={rejectRecordingCheck}
 />
 {#if checkView.canShow}
   <div class="check-pending" role="status">

@@ -60,6 +60,8 @@
     border: 1px solid var(--border, #2a2a2e);
     border-radius: 14px;
     max-width: 440px;
+    max-height: calc(100dvh - 40px);
+    overflow-y: auto;
     width: 100%;
     padding: 28px;
   }

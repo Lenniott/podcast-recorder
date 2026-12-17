@@ -24,14 +24,14 @@ test('synced start runs host check then guest check with stay-quiet on the other
   await expect(host.getByRole('button', { name: 'Stop Recording' })).toBeVisible()
   await expect(guest.getByRole('button', { name: 'Request to stop recording' })).toBeVisible()
 
-  await expect(host.getByRole('dialog', { name: 'Test your microphone?' })).toBeVisible()
+  await expect(host.getByRole('dialog', { name: 'Mic check' })).toBeVisible()
   await expectCheckQuiet(guest, 'host')
   await expect(host.getByTestId('check-turn')).toHaveAttribute('data-check-turn', 'host')
   await expect(guest.getByTestId('check-turn')).toHaveAttribute('data-check-turn', 'host')
   await expect(host.getByTestId('check-turn')).toHaveAttribute('data-both-turns-passed', 'false')
 
   await passRecordingCheck(host)
-  await expect(guest.getByRole('dialog', { name: 'Test your microphone?' })).toBeVisible()
+  await expect(guest.getByRole('dialog', { name: 'Mic check' })).toBeVisible()
   await expectCheckQuiet(host, 'guest')
   await expect(host.getByTestId('check-turn')).toHaveAttribute('data-check-turn', 'guest')
 
@@ -78,7 +78,7 @@ for (const action of ['Back to room', 'Escape']) {
     await expect(guest.getByTestId('check-turn')).toHaveAttribute('data-check-turn', 'guest')
     await host.keyboard.press('Escape')
     await guest.getByRole('button', { name: 'Show check' }).click()
-    await expect(guest.getByRole('dialog', { name: 'Test your microphone?' })).toBeVisible()
+    await expect(guest.getByRole('dialog', { name: 'Mic check' })).toBeVisible()
     if (action === 'Escape') await guest.keyboard.press('Escape')
     else await guest.getByRole('button', { name: 'Skip microphone check' }).click()
     await expect(host.getByTestId('check-turn')).toHaveAttribute('data-both-turns-passed', 'true')
@@ -97,7 +97,7 @@ test(`guest Stop request yields host check and ${accept ? 'acceptance finalizes 
   await host.getByRole('button', { name: 'Start Recording' }).click()
   await guest.getByRole('button', { name: 'Back to room' }).click()
   await guest.getByRole('button', { name: 'Request to stop recording' }).click()
-  await expect(host.getByRole('dialog', { name: 'Test your microphone?' })).toHaveCount(0)
+  await expect(host.getByRole('dialog', { name: 'Mic check' })).toHaveCount(0)
   await expect(host.getByRole('dialog', { name: 'Stop recording?' })).toBeVisible()
   if (accept) {
     await host.getByRole('button', { name: 'Yes, stop' }).click()
@@ -116,57 +116,38 @@ test(`guest Stop request yields host check and ${accept ? 'acceptance finalizes 
 
 }
 
-for (const stage of ['close', 'open', 'ready']) {
-  test(`retaking Back to room and Stop do not await held ${stage} I/O or reopen a check`, async ({ page }) => {
-    await stubYouTubeApi(page)
-    await page.addInitScript((stage) => {
-      const RealWorklet = window.AudioWorkletNode
-      window.AudioWorkletNode = class extends RealWorklet {
-        constructor(...args) {
-          super(...args)
-          const send = this.port.postMessage.bind(this.port)
-          this.port.postMessage = (message, ...rest) => {
-            if (message.type === 'stop') window.__captureStopCount = (window.__captureStopCount || 0) + 1
-            return send(message, ...rest)
-          }
-        }
-      }
-      const RealWorker = window.Worker
-      window.Worker = class extends RealWorker {
-        postMessage(message, ...args) {
-          if (window.__holdCheckIO && message.op === stage) {
-            window.__releaseCheckIO = () => { window.__holdCheckIO = false; super.postMessage(message, ...args) }
-          } else super.postMessage(message, ...args)
-        }
-      }
-    }, stage === 'ready' ? 'close' : stage)
-    await createRoom(page, { name: `Held ${stage} ${Date.now()}`, password: 'check-retake' })
-    await page.getByRole('button', { name: 'Start Recording' }).click()
-    await expect(async () => {
-      await page.getByRole('button', { name: 'Listen back' }).click()
-      await expect(page.getByRole('button', { name: /Something.s wrong/ })).toBeVisible({ timeout: 500 })
-    }).toPass()
-    await page.evaluate(() => { window.__holdCheckIO = true })
-    await page.getByRole('button', { name: /Something.s wrong/ }).click()
-    await expect.poll(() => page.evaluate(() => typeof window.__releaseCheckIO)).toBe('function')
-    await page.getByRole('button', { name: 'Back to room' }).click()
-    await expect(page.getByRole('button', { name: 'Show check' })).toBeVisible()
-    if (stage === 'ready') {
-      await page.evaluate(() => window.__releaseCheckIO())
-      await expect(page.getByRole('dialog')).toHaveCount(0)
-      await page.getByRole('button', { name: 'Show check' }).click()
-      await expect(page.getByRole('dialog', { name: 'Test your microphone?' })).toBeVisible()
-      await page.keyboard.press('Escape')
-    }
-    await page.getByRole('button', { name: 'Stop Recording' }).click()
-    await page.getByRole('button', { name: 'Stop for both' }).click()
-    await expect(page.getByRole('button', { name: 'Show check' })).toHaveCount(0)
-    if (stage !== 'ready') await page.evaluate(() => window.__releaseCheckIO())
-    await expect(page.getByRole('button', { name: 'Start Recording' })).toBeVisible()
-    await expect.poll(() => page.evaluate(() => window.__captureStopCount || 0)).toBeGreaterThan(0)
-    await expect(page.getByRole('dialog', { name: 'Test your microphone?' })).toHaveCount(0)
-  })
-}
+test('prep explains the sentence before listen-back, and retry stays on the same take', async ({ page }) => {
+  await stubYouTubeApi(page)
+  await createRoom(page, { name: `Mic check flow ${Date.now()}`, password: 'check-flow' })
+  await page.getByRole('button', { name: 'Start Recording' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Mic check' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Start mic check' })).toHaveClass(/btn-primary/)
+  await expect(dialog.getByRole('button', { name: 'Skip microphone check' })).toHaveClass(/check-skip/)
+  await expect(dialog.getByRole('slider', { name: 'Gain' })).toBeVisible()
+  await expect(dialog.locator('.db-meter-track')).toBeVisible()
+  await expect(dialog.locator('.db-labels')).toContainText('0')
+  await expect(dialog.locator('.check-level')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Listen back' })).toHaveCount(0)
+  const takes = await localCopyFiles(page)
+  await dialog.getByRole('button', { name: 'Start mic check' }).click()
+  await expect(dialog.getByTestId('check-countdown')).toHaveText('3')
+  await expect(dialog.getByRole('button', { name: 'Listen back' })).toBeVisible({ timeout: 8_000 })
+  await expect(async () => {
+    await dialog.getByRole('button', { name: 'Listen back' }).click()
+    await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toBeVisible({ timeout: 500 })
+  }).toPass({ timeout: 8_000 })
+  await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toHaveClass(/btn-primary/)
+  await expect(dialog.getByRole('button', { name: 'retry mic check' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Sounds good' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'retry mic check' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Stop', exact: true }).click()
+  await dialog.getByRole('button', { name: 'retry mic check' }).click()
+  await expect(dialog.getByRole('button', { name: 'Start mic check' })).toBeVisible()
+  expect(await localCopyFiles(page)).toEqual(takes)
+})
 
 for (const action of ['Back to room', 'Escape']) {
   test(`host can leave waiting with ${action} while the guest remains pending`, async ({ browser }) => {
@@ -182,7 +163,7 @@ for (const action of ['Back to room', 'Escape']) {
     else await host.getByRole('button', { name: action }).click()
     await expect(host.getByRole('dialog')).toHaveCount(0)
     await expect(host.getByRole('button', { name: 'Show check' })).toBeVisible()
-    await expect(guest.getByRole('dialog', { name: 'Test your microphone?' })).toBeVisible()
+    await expect(guest.getByRole('dialog', { name: 'Mic check' })).toBeVisible()
     await expect(host.getByTestId('check-turn')).toHaveAttribute('data-both-turns-passed', 'false')
     await guest.close(); await host.close()
   })

@@ -269,12 +269,17 @@ An Annotation authored by a person, not a Custom Prompt.
 _Avoid_: note, margin note
 
 **Listen-back check** / **test audio**:
-The modal that opens the instant a participant starts recording. They read
-a sentence; **Listen back** plays a short WAV built only from
-confirmed-written chunks (same invariant as the live waveform). That clip
-is also relayed to the **Host** (auto after a few seconds of written
-audio, and again if they click Listen back) so it can be played from the
-presence table without downloading a server copy or stopping the take.
+The modal that opens when a participant starts recording. It shows the
+microphone and the sentence first. The listen-back clip does not start
+until they press **Start mic check** and a short countdown finishes. They
+read the sentence; **Listen back** then **Play** a short WAV built only
+from confirmed-written chunks captured after that countdown (same
+invariant as the live waveform). The room gain control is on this screen.
+**Sounds good** and **retry mic check** stay disabled until playback
+stops. Retry and changing the microphone stay on the same take. That clip is also relayed to the **Host** (auto after a
+few seconds of written audio in the capture window, and again if they
+click Listen back) so it can be played from the presence table without
+downloading a server copy or stopping the take.
 The server forwards the PCM and forgets it. Not live monitoring. Not the
 guest's "send the file" path either: leave/exit copy is reassurance-first
 (see **Server copy**; Local Copy framing) unless that convenience upload

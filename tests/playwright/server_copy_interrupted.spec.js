@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { stubYouTubeApi, createRoom, joinAsGuest, expandPresenceTable, presenceRow, startGuestTakeWithHost, closeSavePrompt } from './helpers.js'
+import { stubYouTubeApi, createRoom, joinAsGuest, expandPresenceTable, presenceRow, startViaGuestRequest, closeSavePrompt } from './helpers.js'
 
 // Exhausted upload retries stop capture while the local destination finishes.
 
@@ -38,9 +38,13 @@ test('exhausted upload retries stop capture and finish the local recording', asy
   // upload for this participant fails outright, but the session endpoint
   // (server-copy/session) and the room's own WebSocket are untouched, so
   // the session is accepted normally and only chunk delivery breaks.
+  // A two-peer mic check now outlasts the upload retry budget, so a
+  // permanent failure stops this guest (and asks the host to end the
+  // take) before either Check Turn can finish. Drive the take from the
+  // start request rather than waiting for Sounds good.
   await guest.route('**/server-copy/chunks*', (route) => route.abort())
 
-  await startGuestTakeWithHost(host, guest)
+  await startViaGuestRequest(host, guest)
 
   // Failure is broadcast to both participants.
   await expect(guestPeerRow(host).locator('[data-testid="server-copy-line"]')).toHaveAttribute(

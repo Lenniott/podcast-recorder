@@ -195,30 +195,36 @@ export async function openCreateRoom(page) {
  * intercepts pointer events for as long as it's open, so any spec that
  * *does* need to click Stop Recording for real must clear it first.
  *
- * The modal requires an actual successful "Listen back" (a non-empty
- * preview blob pulled from confirmed-written chunks — see
- * RecordingCheckModal.svelte's onListen) before its confirm button even
- * renders. Listen can be clicked before the first audio chunk has landed
- * (the modal opens synchronously on start, before any real capture time
- * has passed), which briefly shows "Nothing recorded yet" instead of a
- * preview — so this retries Listen until a real chunk exists rather than
- * assuming one already has, wrapped in `expect(...).toPass()` rather than
- * a fixed sleep.
+ * The modal shows the microphone and sentence first. Start mic check, the
+ * countdown, Listen back, and Play have to finish before Sounds good
+ * enables. A silent clip offers retry instead, so this loops until a
+ * non-silent playback settles.
  *
  * On a synced two-peer start the checks are sequenced: the guest overlay
  * is not shown until the host confirms. Call this on the host first.
  */
 export async function passRecordingCheck(page) {
-  const overlay = page.getByRole('dialog', { name: 'Test your microphone?' })
+  const overlay = page.getByRole('dialog', { name: 'Mic check' })
   await expect(overlay).toBeVisible()
   await expect(page.getByTestId('check-quiet')).toHaveCount(0)
-  const listenBtn = page.getByRole('button', { name: /Listen back/ })
-  const confirmBtn = page.getByRole('button', { name: /Yes, continue/ })
+  const sounds = overlay.getByRole('button', { name: 'Sounds good' })
   await expect(async () => {
-    await listenBtn.click()
-    await expect(confirmBtn).toBeVisible({ timeout: 500 })
-  }).toPass({ timeout: 10_000 })
-  await confirmBtn.click()
+    const start = overlay.getByRole('button', { name: 'Start mic check' })
+    if (await start.isVisible()) await start.click()
+    const listen = overlay.getByRole('button', { name: 'Listen back' })
+    if (await listen.isVisible()) await listen.click()
+    const play = overlay.getByRole('button', { name: 'Play', exact: true })
+    if (await play.isVisible()) await play.click()
+    const stop = overlay.getByRole('button', { name: 'Stop', exact: true })
+    if (await stop.isVisible()) await stop.click()
+    const retry = overlay.getByRole('button', { name: 'retry mic check' })
+    if (await retry.isVisible() && await retry.isEnabled() && !(await sounds.isEnabled().catch(() => false))) {
+      await retry.click()
+      throw new Error('clip was not audible')
+    }
+    await expect(sounds).toBeEnabled({ timeout: 500 })
+  }).toPass({ timeout: 30_000 })
+  await sounds.click()
   await expect(overlay).toBeHidden()
 }
 
@@ -271,7 +277,7 @@ export async function expectCheckQuiet(page, whoseTurn) {
     ? "It's the guest's turn, please stay quiet."
     : "It's the host's turn, please stay quiet."
   await expect(page.getByTestId('check-quiet')).toHaveText(copy)
-  await expect(page.getByRole('dialog', { name: 'Test your microphone?' })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Mic check' })).toHaveCount(0)
 }
 
 export async function createRoom(page, { name, password, hostDisplayName = 'Host', guestAiAllowed = false }) {
@@ -485,7 +491,7 @@ export async function mockCustomPromptOutcomes(page, outcomesByTitle, { delayMs 
 }
 
 export async function expandPresenceTable(page) {
-  const overlay = page.getByRole('dialog', { name: 'Test your microphone?' })
+  const overlay = page.getByRole('dialog', { name: 'Mic check' })
   if (await overlay.isVisible()) {
     await page.getByRole('button', { name: 'Skip microphone check' }).click()
     await expect(overlay).toBeHidden()

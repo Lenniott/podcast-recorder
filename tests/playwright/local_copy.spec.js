@@ -14,16 +14,22 @@ import {
   roomTabsReady
 } from './helpers.js'
 
-async function rejectRecordingCheck(page) {
-  const overlay = page.getByRole('dialog', { name: 'Test your microphone?' })
+async function retryMicCheck(page) {
+  const overlay = page.getByRole('dialog', { name: 'Mic check' })
   await expect(overlay).toBeVisible()
-  const listenBtn = page.getByRole('button', { name: /Listen back/ })
-  const rejectBtn = page.getByRole('button', { name: /Something.s wrong/ })
   await expect(async () => {
-    await listenBtn.click()
-    await expect(rejectBtn).toBeVisible({ timeout: 500 })
-  }).toPass({ timeout: 10_000 })
-  await rejectBtn.click()
+    const start = overlay.getByRole('button', { name: 'Start mic check' })
+    if (await start.isVisible()) await start.click()
+    const listen = overlay.getByRole('button', { name: 'Listen back' })
+    if (await listen.isVisible()) await listen.click()
+    const play = overlay.getByRole('button', { name: 'Play', exact: true })
+    if (await play.isVisible()) await play.click()
+    const stop = overlay.getByRole('button', { name: 'Stop', exact: true })
+    if (await stop.isVisible()) await stop.click()
+    await expect(overlay.getByRole('button', { name: 'retry mic check' })).toBeVisible({ timeout: 500 })
+  }).toPass({ timeout: 30_000 })
+  await overlay.getByRole('button', { name: 'retry mic check' }).click()
+  await expect(overlay.getByRole('button', { name: 'Start mic check' })).toBeVisible()
 }
 
 async function localCopyAudio(page, name) {
@@ -146,7 +152,7 @@ test('an unsaved take survives a refresh and is listed again with its length', a
   await expect(page.getByTestId('local-copy-save-prompt')).toHaveCount(0)
 })
 
-test('host reject mid-check: take-2 opens without a Start click, take-1 is listed, and nothing asks to save', async ({ page }) => {
+test('retry mic check stays on take-1 and does not ask to save', async ({ page }) => {
   await stubYouTubeApi(page)
   await createRoom(page, { name: 'E2E Retake', password: 'local-copy-retake' })
 
@@ -156,29 +162,20 @@ test('host reject mid-check: take-2 opens without a Start click, take-1 is liste
   const [firstName] = await localCopyFiles(page)
   expect(firstName).toMatch(/^host-e2e-retake-\d{4}-\d{2}-\d{2}-take-1\.wav$/)
 
-  await expect(async () => {
-    await page.getByRole('button', { name: 'Listen back' }).click()
-    await expect(page.getByRole('button', { name: 'Yes, continue' })).toBeVisible({ timeout: 500 })
-  }).toPass()
+  await expect.poll(async () => (await localCopyAudio(page, firstName)).length).toBeGreaterThan(0)
   const originalAudio = await localCopyAudio(page, firstName)
-  expect(originalAudio.length).toBeGreaterThan(0)
-  await rejectRecordingCheck(page)
+  await retryMicCheck(page)
 
-  await expect.poll(() => localCopyFiles(page)).toHaveLength(2)
-  const [, secondName] = await localCopyFiles(page)
-  expect(secondName).toBe(firstName.replace('-take-1.wav', '-take-2.wav'))
-
+  expect(await localCopyFiles(page)).toEqual([firstName])
   const retainedAudio = await localCopyAudio(page, firstName)
   expect(retainedAudio.slice(0, originalAudio.length)).toEqual(originalAudio)
 
-  // The check restarted on the new file without another Start click.
   await expect(page.getByRole('button', { name: 'Stop Recording' })).toBeVisible()
-  await expect(page.getByRole('dialog', { name: 'Test your microphone?' })).toBeVisible()
-  await expect(page.locator(`[data-testid="local-copy-row"][data-name="${firstName}"]`)).toBeAttached()
-  await expect(page.locator(`[data-testid="local-copy-row"][data-name="${secondName}"]`)).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Mic check' })).toBeVisible()
+  await expect(page.locator(`[data-testid="local-copy-row"][data-name="${firstName}"]`)).toHaveCount(0)
   await expect(page.getByTestId('local-copy-save-prompt')).toHaveCount(0)
   await passRecordingCheck(page)
-  expect(await localCopyFiles(page)).toHaveLength(2)
+  expect(await localCopyFiles(page)).toEqual([firstName])
 })
 
 test('guest join: mic then room, and Start writes the guest\'s own take-1', async ({ browser }) => {
@@ -212,7 +209,7 @@ test('guest join: mic then room, and Start writes the guest\'s own take-1', asyn
   await guest.close()
 })
 
-test('synced guest reject: both browsers roll to their own take-2 and the check restarts on the host turn', async ({ browser }) => {
+test('synced guest retry stays on take-1 for both browsers', async ({ browser }) => {
   const host = await browser.newPage()
   await stubYouTubeApi(host)
   const password = 'local-copy-synced'
@@ -228,19 +225,17 @@ test('synced guest reject: both browsers roll to their own take-2 and the check 
   await expect.poll(() => localCopyFiles(guest)).toHaveLength(1)
 
   await passRecordingCheck(host)
-  await rejectRecordingCheck(guest)
-
-  await expect.poll(() => localCopyFiles(guest)).toHaveLength(2)
-  await expect.poll(() => localCopyFiles(host)).toHaveLength(2)
-  const guestFiles = await localCopyFiles(guest)
   const hostFiles = await localCopyFiles(host)
-  expect(guestFiles[0]).toMatch(/^alex-e2e-synced-retake-\d{4}-\d{2}-\d{2}-take-1\.wav$/)
-  expect(guestFiles[1]).toBe(guestFiles[0].replace('-take-1.wav', '-take-2.wav'))
-  expect(hostFiles[0]).toMatch(/^host-e2e-synced-retake-\d{4}-\d{2}-\d{2}-take-1\.wav$/)
-  expect(hostFiles[1]).toBe(hostFiles[0].replace('-take-1.wav', '-take-2.wav'))
+  const guestFiles = await localCopyFiles(guest)
+  await retryMicCheck(guest)
 
-  await expect(host.getByRole('dialog', { name: 'Test your microphone?' })).toBeVisible()
-  await expect(guest.getByTestId('check-quiet')).toBeVisible()
+  expect(await localCopyFiles(guest)).toEqual(guestFiles)
+  expect(await localCopyFiles(host)).toEqual(hostFiles)
+  expect(guestFiles[0]).toMatch(/^alex-e2e-synced-retake-\d{4}-\d{2}-\d{2}-take-1\.wav$/)
+  expect(hostFiles[0]).toMatch(/^host-e2e-synced-retake-\d{4}-\d{2}-\d{2}-take-1\.wav$/)
+
+  await expect(host.getByTestId('check-quiet')).toBeVisible()
+  await expect(guest.getByRole('dialog', { name: 'Mic check' })).toBeVisible()
   await expect(host.getByRole('button', { name: 'Stop Recording' })).toBeVisible()
   await expect(guest.getByRole('button', { name: 'Request to stop recording' })).toBeVisible()
 

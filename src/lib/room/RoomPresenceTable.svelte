@@ -1,4 +1,5 @@
 <script>
+  import CheckPlayback from "../recording/CheckPlayback.svelte";
   import {
     formatServerCopyLine,
     canShowServerCopyDownload,
@@ -19,6 +20,8 @@
 
   let open = false;
   let checkAudio;
+  let playingClip = null;
+  $: if (!open || (playingClip && checkPreviewByClientId[playingClip.clientId] !== playingClip)) playingClip = null;
 
   $: presence = participantPresence(wsStatus);
   $: others = peers.filter((p) => p.clientId !== clientId);
@@ -47,10 +50,8 @@
   }
 
   function playCheckPreview(peer) {
-    const url = checkPreviewByClientId[peer.clientId];
-    if (!url || !checkAudio) return;
-    checkAudio.src = url;
-    checkAudio.play().catch(() => {});
+    playingClip = checkPreviewByClientId[peer.clientId];
+    checkAudio.play(playingClip);
   }
 </script>
 
@@ -234,7 +235,7 @@
       </table>
     </div>
   {/if}
-  <audio bind:this={checkAudio} class="check-preview-audio"></audio>
+  <CheckPlayback bind:this={checkAudio} clip={playingClip} table />
 </section>
 
 <style>
@@ -392,9 +393,7 @@
     opacity: 0.4;
     cursor: default;
   }
-  .check-preview-audio {
-    display: none;
-  }
+
   .empty {
     color: var(--muted);
     font-style: italic;

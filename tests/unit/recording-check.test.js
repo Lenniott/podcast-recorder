@@ -26,14 +26,16 @@ describe('createRecordingCheck', () => {
     expect(check.buildPreview(48000).size).toBe(44)
   })
 
-  it('handleWritten() buffers whole chunks while under the cap, then drops further chunks entirely', () => {
-    const check = createRecordingCheck({ maxPreviewSamples: 5 })
+  it('retains the most recent confirmed samples even across a chunk boundary', async () => {
+    const check = createRecordingCheck({ maxShareSamples: 5 })
     check.start()
     check.handleWritten(new Int16Array([1, 2, 3]))
     check.handleWritten(new Int16Array([4, 5, 6, 7, 8]))
     check.handleWritten(new Int16Array([9, 10]))
 
-    expect(check.buildPreview(48000).size).toBe(44 + (3 + 5) * 2)
+    const wav = await check.buildPreview(48000).arrayBuffer()
+    expect([...new Int16Array(wav, 44)]).toEqual([6, 7, 8, 9, 10])
+    expect(check.sharePcm()).toEqual(new Int16Array(wav, 44))
   })
 
   it('confirm() closes and clears the buffer', () => {
@@ -73,6 +75,17 @@ describe('createRecordingCheck', () => {
     expect(check.buildPreview(48000).size).toBe(44)
   })
 
+  it('resetBuffer() drops captured samples and keeps the sentence', () => {
+    const check = createRecordingCheck()
+    check.start()
+    const sentence = check.sentence
+    check.handleWritten(new Int16Array([1, 2, 3]))
+    check.resetBuffer()
+    expect(check.open).toBe(true)
+    expect(check.sentence).toBe(sentence)
+    expect(check.buildPreview(48000).size).toBe(44)
+  })
+
   it('sharePcm() is empty until start() has written samples', () => {
     const check = createRecordingCheck()
     expect(Array.from(check.sharePcm())).toEqual([])
@@ -80,13 +93,13 @@ describe('createRecordingCheck', () => {
     expect(Array.from(check.sharePcm())).toEqual([])
   })
 
-  it('sharePcm() returns written samples up to maxShareSamples, not the full 30s preview cap', () => {
-    const check = createRecordingCheck({ maxPreviewSamples: 20, maxShareSamples: 4 })
+  it('sharePcm() keeps the tail of a chunk longer than the window', () => {
+    const check = createRecordingCheck({ maxShareSamples: 4 })
     check.start()
     check.handleWritten(new Int16Array([1, 2, 3, 4, 5, 6]))
-    expect(Array.from(check.sharePcm())).toEqual([1, 2, 3, 4])
+    expect(Array.from(check.sharePcm())).toEqual([3, 4, 5, 6])
     check.handleWritten(new Int16Array([7, 8, 9]))
-    expect(Array.from(check.sharePcm())).toEqual([1, 2, 3, 4])
+    expect(Array.from(check.sharePcm())).toEqual([6, 7, 8, 9])
   })
 
   it('consumeAutoShare() fires once when written samples first reach shareAfterSamples', () => {
